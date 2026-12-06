@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 
 from app.plugin_api import (
-    FRAMEWORK_VERSION,
     Clock,
     ConfigField,
     ConfigValue,
@@ -23,8 +22,6 @@ from app.plugin_api import (
     market_for,
 )
 from app.plugin_api.sources import (
-    SOURCES_API_VERSION,
-    SOURCES_CAPABILITY_ID,
     ObservedMember,
     SourceObservation,
     SourcesCapability,
@@ -246,8 +243,8 @@ class GushiPlugin(Plugin):
     plugin_id: ClassVar[str] = "gushi"
     name: ClassVar[str] = "Gushi 选股来源"
     version: ClassVar[str] = "1.0.0"
-    framework_version: ClassVar[int] = FRAMEWORK_VERSION
-    capabilities: ClassVar[dict[str, int]] = {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
+    framework_version: ClassVar[int] = 1
+    capabilities: ClassVar[dict[str, int]] = {"sources": 1}
     dependencies: ClassVar[tuple[str, ...]] = ("httpx2>=2.17,<3",)
 
     def __init__(
@@ -345,7 +342,7 @@ class GushiPlugin(Plugin):
         :param capability_id: 宿主请求的能力标识。
         :return: `GushiSourcesCapability` 实例或 None。
         """
-        if capability_id == SOURCES_CAPABILITY_ID:
+        if capability_id == "sources":
             return self._capability
         return None
 
