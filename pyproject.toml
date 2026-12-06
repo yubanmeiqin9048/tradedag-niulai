@@ -1,0 +1,31 @@
+[project]
+name = "gushi-sources"
+version = "1.0.0"
+description = "Gushi 选股来源源码插件"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "httpx2>=2.17,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "ruff>=0.11", "ty>=0.0.1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["..", "../..", "tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["B", "W", "PERF", "UP", "I", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["gushi"]
+
+[tool.ty.environment]
+python = "../../.venv"
+root = ["."]
+extra-paths = ["..", "../..", "tests"]

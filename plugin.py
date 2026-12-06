@@ -1,0 +1,360 @@
+"""
+Gushi 同进程插件（选股来源能力 v1）：分离插件容器与选股来源能力对象，模块导入无副作用。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, time, timedelta, timezone
+from typing import TYPE_CHECKING, Any, ClassVar
+from urllib.parse import urlsplit
+
+from app.plugin_api import (
+    FRAMEWORK_VERSION,
+    Clock,
+    ConfigField,
+    ConfigValue,
+    Plugin,
+    PluginConfigError,
+    PluginContext,
+    Problem,
+    Rejected,
+    Security,
+    market_for,
+)
+from app.plugin_api.sources import (
+    SOURCES_API_VERSION,
+    SOURCES_CAPABILITY_ID,
+    ObservedMember,
+    SourceObservation,
+    SourcesCapability,
+    SourceStrategy,
+    StopSignal,
+)
+
+if TYPE_CHECKING:
+    import httpx2
+
+_BEIJING = timezone(timedelta(hours=8))
+
+DEFAULT_ENDPOINT = "https://www.gushi.in/quant_api/v1/"
+
+STRATEGIES: tuple[SourceStrategy, ...] = (
+    SourceStrategy("auction_long", "竞价长龙"),
+    SourceStrategy("morning_star", "早盘之星"),
+    SourceStrategy("auction_alpha", "竞价阿尔法"),
+    SourceStrategy("gold_230", "金股230"),
+    SourceStrategy("half_past_ten", "十点半"),
+)
+
+_STRATEGY_IDS = frozenset(strategy.strategy_id for strategy in STRATEGIES)
+BATCHED_STRATEGIES = frozenset({"auction_alpha", "auction_long"})
+POLL_SECONDS = 10
+READ_SECONDS = 5
+
+
+class GushiSourcesCapability(SourcesCapability):
+    """
+    Gushi 选股来源能力对象（v1）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
+    """
+
+    def __init__(self, clock: Clock, *, endpoint: str, token: str, transport: httpx2.BaseTransport) -> None:
+        self._clock = clock
+        self._endpoint = endpoint.rstrip("/") + "/pools"
+        self._token = token
+        self._transport = transport
+
+    def strategies(self) -> tuple[SourceStrategy, ...]:
+        """
+        返回 Gushi 支持的外部策略目录；目录为常量，不发起网络请求。
+
+        :return: 外部策略目录元组。
+        """
+        return STRATEGIES
+
+    def read(
+        self,
+        strategy_id: str,
+        trading_date: date,
+        deadline: datetime,
+        *,
+        observed: tuple[ObservedMember, ...] = (),
+        stop: StopSignal | None = None,
+    ) -> SourceObservation:
+        """
+        向 Gushi 读取一次指定策略与交易日的候选观测，并按分批发布窗口规则判断完整性。
+
+        :param strategy_id: Gushi 策略标识。
+        :param trading_date: 本次交易日（北京时间自然日）。
+        :param deadline: 宿主允许本次读取的最晚截止时刻。
+        :param observed: 宿主已累计的先前观测成员，用于 09:27-09:30 分批策略统计来源观测批次。
+        :param stop: 可选协作停止信号。
+        :return: 明确区分 complete、pending 与 failed 的单次观测结果。
+        :raises Rejected: 策略标识未知或凭据未配置时抛出终止拒绝。
+        """
+        if strategy_id not in _STRATEGY_IDS:
+            raise Rejected(Problem("invalid", "策略或交易日期无效。"))
+        if not self._token:
+            raise Rejected(Problem("read_failed", "来源凭据未配置。"))
+        started_at = self._clock.now()
+        window_start = datetime.combine(trading_date, time(9, 27), _BEIJING)
+        window_end = datetime.combine(trading_date, time(9, 30), _BEIJING)
+        publishing = strategy_id in BATCHED_STRATEGIES and started_at < window_end
+        cutoff = window_end if publishing else None
+        effective_deadline = min(deadline, window_end) if publishing else deadline
+        if stop is not None and stop.is_set():
+            return SourceObservation(
+                "failed",
+                problem=Problem("read_failed", "选股来源读取已停止。"),
+                next_check_at=started_at + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+            )
+        if publishing and started_at < window_start:
+            return SourceObservation("pending", next_check_at=window_start, cutoff=cutoff)
+        remaining = min(float(READ_SECONDS), (effective_deadline - started_at).total_seconds())
+        if remaining <= 0:
+            return SourceObservation(
+                "failed",
+                problem=Problem("timeout", "数据读取已截止。"),
+                next_check_at=started_at + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+            )
+        return self._fetch_once(strategy_id, trading_date, remaining, publishing, cutoff, observed)
+
+    def _fetch_once(
+        self,
+        strategy_id: str,
+        trading_date: date,
+        timeout_seconds: float,
+        publishing: bool,
+        cutoff: datetime | None,
+        observed: tuple[ObservedMember, ...],
+    ) -> SourceObservation:
+        import httpx2
+
+        request = httpx2.Request(
+            "GET",
+            self._endpoint,
+            params={"key": self._token, "date": trading_date.isoformat(), "strategy": strategy_id},
+            headers={"Accept-Encoding": "gzip, deflate"},
+            extensions={"timeout": httpx2.Timeout(timeout_seconds).as_dict()},
+        )
+        try:
+            response = self._transport.handle_request(request)
+        except (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError, OSError):
+            return SourceObservation(
+                "failed",
+                problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
+                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+            )
+        try:
+            if response.status_code not in (200, 404):
+                return SourceObservation(
+                    "failed",
+                    problem=Problem("read_failed", "来源拒绝请求或服务不可用。"),
+                    next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                    cutoff=cutoff,
+                )
+            raw = json.loads(response.read())
+            if not isinstance(raw, dict):
+                raise TypeError
+            if (
+                response.status_code == 404
+                and raw.get("ok") is False
+                and isinstance(raw.get("error"), dict)
+                and raw["error"].get("code") == "no_data"
+            ):
+                now = self._clock.now()
+                return SourceObservation(
+                    "pending",
+                    members=(),
+                    received_at=now,
+                    next_check_at=now + timedelta(seconds=POLL_SECONDS),
+                    cutoff=cutoff,
+                    replace=False,
+                )
+            if response.status_code != 200 or raw.get("ok") is not True:
+                raise ValueError
+            data = raw["data"]
+            if not isinstance(data, dict):
+                raise TypeError
+            rows = data["stock_list"]
+            if not isinstance(rows, list) or data["trading_date"] != trading_date.isoformat():
+                raise ValueError
+            securities: dict[Security, str] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise TypeError
+                code = row["stock_code"]
+                name = row["stock_name"]
+                if not isinstance(code, str) or not isinstance(name, str):
+                    raise TypeError
+                if (market := market_for(code)) is None:
+                    raise ValueError
+                securities[Security(market, code)] = name.strip()
+        except (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError, OSError):
+            return SourceObservation(
+                "failed",
+                problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
+                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+            )
+        except (KeyError, AttributeError, TypeError, ValueError, httpx2.DecodingError):
+            return SourceObservation(
+                "failed",
+                problem=Problem("invalid", "候选响应格式、身份或数量不符，等待重试。"),
+                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+            )
+        finally:
+            response.close()
+        now = self._clock.now()
+        ordered = tuple(sorted(securities, key=lambda sec: (sec.market, sec.code)))
+        if publishing:
+            seen = {member.security: member.first_seen_at for member in observed}
+            for security in ordered:
+                seen.setdefault(security, now)
+            complete = len(set(seen.values())) >= 2
+            return SourceObservation(
+                "complete" if complete else "pending",
+                members=ordered,
+                names=securities,
+                received_at=now,
+                next_check_at=None if complete else now + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+                replace=False,
+            )
+        return SourceObservation(
+            "complete",
+            members=ordered,
+            names=securities,
+            received_at=now,
+            cutoff=None,
+            replace=True,
+        )
+
+
+class GushiPlugin(Plugin):
+    """
+    Gushi 插件容器（框架 v1 / 选股来源能力 v1）。
+
+    构造阶段仅保存配置与上下文，不导入 `httpx2` 或发起网络连接；
+    `start()` 按需导入 `httpx2` 并创建传输层与能力对象；`close()` 幂等关闭传输层。
+    """
+
+    plugin_id: ClassVar[str] = "gushi"
+    name: ClassVar[str] = "Gushi 选股来源"
+    version: ClassVar[str] = "1.0.0"
+    framework_version: ClassVar[int] = FRAMEWORK_VERSION
+    capabilities: ClassVar[dict[str, int]] = {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
+    dependencies: ClassVar[tuple[str, ...]] = ("httpx2>=2.17,<3",)
+
+    def __init__(
+        self,
+        config: dict[str, ConfigValue],
+        context: PluginContext,
+        *,
+        transport: Any = None,
+    ) -> None:
+        super().__init__(config, context)
+        self._injected_transport = transport
+        self._transport: Any = None
+        self._capability: GushiSourcesCapability | None = None
+
+    @classmethod
+    def config_fields(cls) -> tuple[ConfigField, ...]:
+        """
+        声明 Gushi 接口地址与访问凭据字段。
+
+        :return: 有序配置字段元组。
+        """
+        return (
+            ConfigField(
+                "endpoint",
+                "接口地址",
+                "text",
+                "Gushi 选股接口根地址，须使用 http 或 https 协议",
+                required=True,
+                default=DEFAULT_ENDPOINT,
+            ),
+            ConfigField(
+                "token",
+                "访问凭据",
+                "secret",
+                "Gushi 接口访问 token；保存后仅显示已设置状态，不回显内容",
+                required=True,
+                default=None,
+            ),
+        )
+
+    @classmethod
+    def validate_config(cls, config: dict[str, ConfigValue]) -> dict[str, ConfigValue]:
+        """
+        校验并归一化接口地址与访问凭据，不发起网络请求，也不回显任何配置值。
+
+        :param config: 已通过宿主基础类型检查的配置字典。
+        :return: 归一化后的配置字典。
+        :raises PluginConfigError: 接口地址格式无效或访问凭据为空时抛出。
+        """
+        if config.keys() != {"endpoint", "token"}:
+            raise PluginConfigError("请填写有效的接口地址和访问凭据")
+        raw_endpoint = config["endpoint"]
+        raw_token = config["token"]
+        if not isinstance(raw_endpoint, str) or not isinstance(raw_token, str):
+            raise PluginConfigError("请填写有效的接口地址和访问凭据")
+        if any(ord(ch) < 32 for ch in raw_endpoint) or any(ord(ch) < 32 for ch in raw_token):
+            raise PluginConfigError("请填写有效的接口地址和访问凭据")
+        endpoint = raw_endpoint.strip()
+        parsed = urlsplit(endpoint)
+        if (
+            not endpoint
+            or parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise PluginConfigError("请填写有效的 http 或 https 接口地址")
+        if not raw_token.strip() or raw_token != raw_token.strip():
+            raise PluginConfigError("请填写有效的访问凭据")
+        return {"endpoint": endpoint, "token": raw_token}
+
+    def start(self) -> None:
+        """
+        延迟导入 `httpx2`，准备传输层并构建选股来源能力对象。
+        """
+        import httpx2
+
+        transport = (
+            self._injected_transport if self._injected_transport is not None else httpx2.HTTPTransport(trust_env=False)
+        )
+        self._transport = transport
+        self._capability = GushiSourcesCapability(
+            self.context.clock,
+            endpoint=str(self.config["endpoint"]),
+            token=str(self.config["token"]),
+            transport=transport,
+        )
+
+    def capability(self, capability_id: str) -> object | None:
+        """
+        按能力标识返回选股来源能力对象；未启动或非选股来源能力返回 None。
+
+        :param capability_id: 宿主请求的能力标识。
+        :return: `GushiSourcesCapability` 实例或 None。
+        """
+        if capability_id == SOURCES_CAPABILITY_ID:
+            return self._capability
+        return None
+
+    def close(self) -> None:
+        """
+        幂等关闭底层 HTTP 传输层并清除能力对象引用。
+        """
+        transport = self._transport
+        self._transport = None
+        self._capability = None
+        if transport is not None:
+            transport.close()
