@@ -1,10 +1,10 @@
 # Gushi 1.0.0 选股来源插件
 
-用于在交易工作台中接入 Gushi 选股接口，提供策略目录与单次原始候选观测读取。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的工作台。
+本仓库为独立维护的 [trading](https://github.com/yubanmeiqin9048/trading) 选股来源插件，用于在工作台中接入 Gushi 选股接口，提供策略目录与单次原始候选观测读取。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 `trading` 工作台。
 
 ## 安装与更新
 
-1. 停止工作台，将完整的 `gushi` 目录放入 `<工作台>/plugins/`。主仓库不附带插件，需单独取得。
+1. 停止工作台，将本仓库完整目录放入 `<工作台>/plugins/gushi/`。
 2. 更新时先把旧目录移出 `plugins/` 留作备份，再放入新目录。
 3. 在工作台根目录运行：
 
@@ -31,7 +31,7 @@
 
 ## 开发检查
 
-先完成宿主开发环境初始化并安装插件依赖。在插件目录使用宿主虚拟环境运行：
+先在目标工作台完成开发环境初始化并安装本插件依赖。当本仓库位于 `<工作台>/plugins/gushi/` 时，在插件目录使用工作台虚拟环境运行：
 
 ```powershell
 ..\..\.venv\Scripts\python.exe -m pytest -q
