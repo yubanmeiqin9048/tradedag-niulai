@@ -108,10 +108,10 @@ def test_strategies_returns_constant_catalog_without_network_requests() -> None:
     plugin, cap = open_capability(clock, lambda *_: pytest.fail("策略目录不得发起网络请求"))
     try:
         assert cap.strategies() == (
-            SourceStrategy("auction_long", "竞价长龙"),
-            SourceStrategy("morning_star", "早盘之星"),
+            SourceStrategy("auction_long", "竞价多头策略"),
+            SourceStrategy("morning_star", "晨星量化"),
             SourceStrategy("auction_alpha", "竞价阿尔法"),
-            SourceStrategy("gold_230", "金股230"),
+            SourceStrategy("gold_230", "黄金两点半"),
             SourceStrategy("half_past_ten", "十点半"),
         )
     finally:

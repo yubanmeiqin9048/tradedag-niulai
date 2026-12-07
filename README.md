@@ -23,7 +23,7 @@
 
 ## 使用须知
 
-- 策略目录包含 `auction_long`（竞价长龙）、`morning_star`（早盘之星）、`auction_alpha`（竞价阿尔法）、`gold_230`（金股230）与 `half_past_ten`（十点半）；查询目录不联网。
+- 策略目录包含 `auction_long`（竞价多头策略）、`morning_star`（晨星量化）、`auction_alpha`（竞价阿尔法）、`gold_230`（黄金两点半）与 `half_past_ten`（十点半）；查询目录不联网。
 - `auction_long` 与 `auction_alpha` 在北京时间 `09:27`–`09:30` 发布窗口内按分批发布判断完整性，至少需要两次不同观测时刻才返回 `complete`；`09:30` 起读取按完整发布交付。
 - 响应仅接受沪深普通 A 股代码并核对 `trading_date`，支持 `gzip` 压缩；网络错误、HTTP 异常或格式不符均返回脱敏后的 `failed` 观测，不会在错误或日志中输出 token。
 - 共享在途读取、观察批次去重合并与快照持久化由工作台宿主负责，本插件不持有数据库状态。
