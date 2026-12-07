@@ -29,13 +29,13 @@ PLUGIN_DIR = Path(__file__).resolve().parent.parent
 HOST_ROOT = Path(app.plugin_api.__file__).resolve().parents[2]
 
 
-def test_import_has_no_side_effects_and_defers_httpx2() -> None:
+def test_import_has_no_side_effects_and_defers_network_modules() -> None:
     code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
         f"sys.path.insert(0, {str(PLUGIN_DIR.parent)!r})\n"
         "import gushi\n"
-        "loaded = [name for name in ('httpx2', 'httpcore', 'ssl') "
+        "loaded = [name for name in ('httpx2', 'httpcore', 'ssl', 'urllib.request', 'http.client') "
         "if any(mod == name or mod.startswith(name + '.') for mod in sys.modules)]\n"
         "print(json.dumps(loaded))\n"
     )
@@ -84,7 +84,7 @@ def test_plugin_metadata_and_config_validation() -> None:
     assert Plugin.version == "1.0.0"
     assert Plugin.framework_version == FRAMEWORK_VERSION
     assert Plugin.capabilities == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
-    assert any(dep.startswith("httpx2") for dep in Plugin.dependencies)
+    assert Plugin.dependencies == ()
 
     fields = {field.key: field for field in Plugin.config_fields()}
     assert set(fields) == {"endpoint", "token"}
@@ -128,7 +128,7 @@ def test_plugin_metadata_and_config_validation() -> None:
         assert "user:pass" not in str(exc.value)
 
 
-def test_two_step_lifecycle_defers_httpx2_until_start() -> None:
+def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_httpx2() -> None:
     code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
@@ -138,9 +138,11 @@ def test_two_step_lifecycle_defers_httpx2_until_start() -> None:
         "from gushi import Plugin\n"
         "plugin = Plugin({'endpoint': 'https://www.gushi.in/quant_api/v1/', 'token': 'tok'}, "
         "PluginContext(clock=SystemClock()))\n"
-        "before_httpx2 = 'httpx2' in sys.modules\n"
+        "before_urllib = 'urllib.request' in sys.modules\n"
+        "before_ssl = 'ssl' in sys.modules\n"
         "before_cap = plugin.capability(SOURCES_CAPABILITY_ID) is None\n"
         "plugin.start()\n"
+        "after_urllib = 'urllib.request' in sys.modules\n"
         "after_httpx2 = 'httpx2' in sys.modules\n"
         "cap = plugin.capability(SOURCES_CAPABILITY_ID)\n"
         "is_cap = isinstance(cap, SourcesCapability)\n"
@@ -149,8 +151,10 @@ def test_two_step_lifecycle_defers_httpx2_until_start() -> None:
         "after_close_none = plugin.capability(SOURCES_CAPABILITY_ID) is None\n"
         "plugin.close()\n"
         "print(json.dumps({\n"
-        "    'before_httpx2': before_httpx2,\n"
+        "    'before_urllib': before_urllib,\n"
+        "    'before_ssl': before_ssl,\n"
         "    'before_cap': before_cap,\n"
+        "    'after_urllib': after_urllib,\n"
         "    'after_httpx2': after_httpx2,\n"
         "    'is_cap': is_cap,\n"
         "    'unknown_none': unknown_none,\n"
@@ -164,34 +168,36 @@ def test_two_step_lifecycle_defers_httpx2_until_start() -> None:
         check=True,
     )
     assert json.loads(completed.stdout) == {
-        "before_httpx2": False,
+        "before_urllib": False,
+        "before_ssl": False,
         "before_cap": True,
-        "after_httpx2": True,
+        "after_urllib": True,
+        "after_httpx2": False,
         "is_cap": True,
         "unknown_none": True,
         "after_close_none": True,
     }
 
 
-def test_close_closes_injected_transport_idempotently() -> None:
+def test_close_closes_injected_opener_idempotently() -> None:
     from gushi import Plugin
 
-    transport = Mock()
+    opener = Mock()
     plugin = Plugin(
         {"endpoint": "https://www.gushi.in/quant_api/v1/", "token": "tok"},
         PluginContext(clock=SystemClock()),
-        transport=transport,
+        opener=opener,
     )
     assert plugin.capability(SOURCES_CAPABILITY_ID) is None
     plugin.start()
     assert isinstance(plugin.capability(SOURCES_CAPABILITY_ID), SourcesCapability)
     plugin.close()
     plugin.close()
-    transport.close.assert_called_once_with()
+    opener.close.assert_called_once_with()
     assert plugin.capability(SOURCES_CAPABILITY_ID) is None
 
 
-def test_source_modules_only_import_host_types_from_plugin_api_and_no_top_level_httpx2() -> None:
+def test_source_modules_only_import_host_types_from_plugin_api_and_never_import_httpx2() -> None:
     forbidden_roots = (
         "app",
         "contracts",
@@ -203,8 +209,10 @@ def test_source_modules_only_import_host_types_from_plugin_api_and_no_top_level_
         "scheduler",
         "storage",
     )
+    deferred_top_level = ("urllib.request", "http.client", "ssl")
     host_violations: list[str] = []
-    top_level_httpx2: list[str] = []
+    httpx_imports: list[str] = []
+    top_level_network: list[str] = []
     for path in sorted(PLUGIN_DIR.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -214,22 +222,25 @@ def test_source_modules_only_import_host_types_from_plugin_api_and_no_top_level_
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 modules.append(node.module)
             for mod in modules:
+                if mod in ("httpx2", "httpx") or mod.startswith(("httpx2.", "httpx.")):
+                    httpx_imports.append(f"{path.name} -> {mod}")
                 if mod == "app.plugin_api" or mod.startswith("app.plugin_api."):
                     continue
                 if mod.split(".")[0] in forbidden_roots:
                     host_violations.append(f"{path.name} -> {mod}")
         for stmt in tree.body:
             if isinstance(stmt, ast.Import):
-                top_level_httpx2.extend(
+                top_level_network.extend(
                     f"{path.name} -> {alias.name}"
                     for alias in stmt.names
-                    if alias.name == "httpx2" or alias.name.startswith("httpx2.")
+                    if any(alias.name == name or alias.name.startswith(name + ".") for name in deferred_top_level)
                 )
             elif (
                 isinstance(stmt, ast.ImportFrom)
                 and stmt.module
-                and (stmt.module == "httpx2" or stmt.module.startswith("httpx2."))
+                and any(stmt.module == name or stmt.module.startswith(name + ".") for name in deferred_top_level)
             ):
-                top_level_httpx2.append(f"{path.name} -> {stmt.module}")
+                top_level_network.append(f"{path.name} -> {stmt.module}")
     assert host_violations == []
-    assert top_level_httpx2 == []
+    assert httpx_imports == []
+    assert top_level_network == []

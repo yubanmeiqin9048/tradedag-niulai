@@ -1,13 +1,18 @@
 """
-通过 Gushi 插件公开契约与 `httpx2.MockTransport` 验证协议解析、压缩、超时、分批窗口与错误脱敏。
+通过 Gushi 插件公开契约与内存 opener 替身验证协议解析、gzip 解压、超时、分批窗口与错误脱敏。
 """
 
 import gzip
+import http.client
+import http.server
 import json
+import threading
+import urllib.request
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from threading import Event
+from urllib.parse import parse_qs, urlsplit
 
-import httpx2
 import pytest
 from app.plugin_api import PluginContext, Rejected, Security
 from app.plugin_api.sources import SOURCES_CAPABILITY_ID, ObservedMember, SourcesCapability, SourceStrategy
@@ -32,6 +37,41 @@ class FakeClock:
         return (self.at - self._origin).total_seconds()
 
 
+class FakeResponse:
+    def __init__(
+        self,
+        status: int,
+        *,
+        json_body: object | None = None,
+        content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        self.status = status
+        self.headers = http.client.HTTPMessage()
+        for key, value in (headers or {}).items():
+            self.headers[key] = value
+        self._body = json.dumps(json_body).encode("utf-8") if json_body is not None else (content or b"")
+        self.closed = False
+
+    def read(self) -> bytes:
+        return self._body
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeOpener:
+    def __init__(self, handler: Callable[[urllib.request.Request, float], FakeResponse]) -> None:
+        self._handler = handler
+        self.closed = False
+
+    def open(self, request: urllib.request.Request, timeout: float = 0.0) -> FakeResponse:
+        return self._handler(request, timeout)
+
+    def close(self) -> None:
+        self.closed = True
+
+
 def make_payload(codes: list[str] | tuple[str, ...] = (), *, strategy: str = "auction_long") -> dict:
     return {
         "ok": True,
@@ -47,7 +87,7 @@ def make_payload(codes: list[str] | tuple[str, ...] = (), *, strategy: str = "au
 
 def open_capability(
     clock: FakeClock,
-    handler,
+    handler: Callable[[urllib.request.Request, float], FakeResponse],
     *,
     token: str = "private-token",
     endpoint: str = "https://www.gushi.in/quant_api/v1/",
@@ -55,7 +95,7 @@ def open_capability(
     plugin = Plugin(
         {"endpoint": endpoint, "token": token},
         PluginContext(clock=clock),
-        transport=httpx2.MockTransport(handler),
+        opener=FakeOpener(handler),
     )
     plugin.start()
     cap = plugin.capability(SOURCES_CAPABILITY_ID)
@@ -65,7 +105,7 @@ def open_capability(
 
 def test_strategies_returns_constant_catalog_without_network_requests() -> None:
     clock = FakeClock(END)
-    plugin, cap = open_capability(clock, lambda _: pytest.fail("策略目录不得发起网络请求"))
+    plugin, cap = open_capability(clock, lambda *_: pytest.fail("策略目录不得发起网络请求"))
     try:
         assert cap.strategies() == (
             SourceStrategy("auction_long", "竞价长龙"),
@@ -80,23 +120,23 @@ def test_strategies_returns_constant_catalog_without_network_requests() -> None:
 
 def test_decodes_gzip_validates_and_orders_distinct_candidates() -> None:
     clock = FakeClock(END)
+    sent_responses: list[FakeResponse] = []
 
-    def send(request: httpx2.Request) -> httpx2.Response:
-        assert request.method == "GET"
-        assert request.url.path == "/quant_api/v1/pools"
-        assert dict(request.url.params) == {
-            "key": "private-token",
-            "strategy": "auction_long",
-            "date": "2026-11-20",
+    def send(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        parsed = urlsplit(request.full_url)
+        assert request.get_method() == "GET"
+        assert parsed.path == "/quant_api/v1/pools"
+        assert parse_qs(parsed.query) == {
+            "key": ["private-token"],
+            "strategy": ["auction_long"],
+            "date": ["2026-11-20"],
         }
-        assert "gzip" in request.headers.get("accept-encoding", "").lower()
-        assert 0 < request.extensions["timeout"]["read"] <= 5
+        assert "gzip" in (request.get_header("Accept-encoding") or "").lower()
+        assert 0 < timeout <= 5
         raw = json.dumps(make_payload(["000001", "688001", "000001"])).encode("utf-8")
-        return httpx2.Response(
-            200,
-            headers={"Content-Encoding": "gzip"},
-            stream=httpx2.ByteStream(gzip.compress(raw)),
-        )
+        response = FakeResponse(200, headers={"Content-Encoding": "gzip"}, content=gzip.compress(raw))
+        sent_responses.append(response)
+        return response
 
     plugin, cap = open_capability(clock, send)
     try:
@@ -107,17 +147,19 @@ def test_decodes_gzip_validates_and_orders_distinct_candidates() -> None:
         assert obs.received_at == END
         assert obs.cutoff is None
         assert obs.replace is True
+        assert len(sent_responses) == 1 and sent_responses[0].closed
     finally:
         plugin.close()
 
 
 def test_404_no_data_returns_pending_and_complete_empty_list_is_distinct() -> None:
     clock = FakeClock(END)
+    gzipped_no_data = gzip.compress(json.dumps({"ok": False, "error": {"code": "no_data"}}).encode("utf-8"))
     responses = [
-        httpx2.Response(404, json={"ok": False, "error": {"code": "no_data"}}),
-        httpx2.Response(200, json=make_payload(())),
+        FakeResponse(404, headers={"Content-Encoding": "gzip"}, content=gzipped_no_data),
+        FakeResponse(200, json_body=make_payload(())),
     ]
-    plugin, cap = open_capability(clock, lambda _: responses.pop(0))
+    plugin, cap = open_capability(clock, lambda *_: responses.pop(0))
     try:
         deadline = END + timedelta(minutes=1)
         pending = cap.read("auction_long", START.date(), deadline)
@@ -151,9 +193,9 @@ def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(s
     ]
     calls: list[datetime] = []
 
-    def send(_: httpx2.Request) -> httpx2.Response:
+    def send(_request: urllib.request.Request, _timeout: float) -> FakeResponse:
         calls.append(clock.now())
-        return httpx2.Response(200, json=responses.pop(0))
+        return FakeResponse(200, json_body=responses.pop(0))
 
     plugin, cap = open_capability(clock, send)
     try:
@@ -210,7 +252,7 @@ def test_non_batched_strategy_completes_immediately_during_morning_window() -> N
     clock = FakeClock(START)
     plugin, cap = open_capability(
         clock,
-        lambda _: httpx2.Response(200, json=make_payload(["000001"], strategy="morning_star")),
+        lambda *_: FakeResponse(200, json_body=make_payload(["000001"], strategy="morning_star")),
     )
     try:
         obs = cap.read("morning_star", START.date(), END + timedelta(minutes=5))
@@ -225,13 +267,13 @@ def test_non_batched_strategy_completes_immediately_during_morning_window() -> N
 @pytest.mark.parametrize(
     "response_factory",
     [
-        lambda: httpx2.Response(
+        lambda: FakeResponse(
             200,
-            json={**make_payload(), "data": {**make_payload()["data"], "trading_date": "2026-11-19"}},
+            json_body={**make_payload(), "data": {**make_payload()["data"], "trading_date": "2026-11-19"}},
         ),
-        lambda: httpx2.Response(
+        lambda: FakeResponse(
             200,
-            json={
+            json_body={
                 **make_payload(),
                 "data": {
                     **make_payload()["data"],
@@ -240,11 +282,11 @@ def test_non_batched_strategy_completes_immediately_during_morning_window() -> N
                 },
             },
         ),
-        lambda: httpx2.Response(200, json={"ok": False, "data": make_payload()["data"]}),
-        lambda: httpx2.Response(200, json={"ok": True, "data": {"trading_date": "2026-11-20"}}),
-        lambda: httpx2.Response(
+        lambda: FakeResponse(200, json_body={"ok": False, "data": make_payload()["data"]}),
+        lambda: FakeResponse(200, json_body={"ok": True, "data": {"trading_date": "2026-11-20"}}),
+        lambda: FakeResponse(
             200,
-            json={
+            json_body={
                 **make_payload(),
                 "data": {
                     **make_payload()["data"],
@@ -252,17 +294,25 @@ def test_non_batched_strategy_completes_immediately_during_morning_window() -> N
                 },
             },
         ),
-        lambda: httpx2.Response(200, content=b"not-json"),
-        lambda: httpx2.Response(
+        lambda: FakeResponse(200, content=b"not-json"),
+        lambda: FakeResponse(200, headers={"Content-Encoding": "gzip"}, content=b"corrupt-gzip"),
+        lambda: FakeResponse(
             200,
             headers={"Content-Encoding": "gzip"},
-            stream=httpx2.ByteStream(b"corrupt-gzip"),
+            content=gzip.compress(json.dumps(make_payload()).encode("utf-8"))[:-4],
+        ),
+        lambda: FakeResponse(
+            200,
+            headers={"Content-Encoding": "br"},
+            content=json.dumps(make_payload()).encode("utf-8"),
         ),
     ],
 )
-def test_invalid_payloads_return_failed_with_invalid_problem(response_factory) -> None:
+def test_invalid_payloads_return_failed_with_invalid_problem(
+    response_factory: Callable[[], FakeResponse],
+) -> None:
     clock = FakeClock(START)
-    plugin, cap = open_capability(clock, lambda _: response_factory())
+    plugin, cap = open_capability(clock, lambda *_: response_factory())
     try:
         obs = cap.read("auction_long", START.date(), END)
         assert obs.status == "failed"
@@ -277,7 +327,7 @@ def test_invalid_payloads_return_failed_with_invalid_problem(response_factory) -
     "kind,expected_code",
     [
         ("connect_error", "read_failed"),
-        ("read_error", "read_failed"),
+        ("remote_disconnected", "read_failed"),
         ("read_timeout", "read_failed"),
         ("status_403", "read_failed"),
         ("status_500", "read_failed"),
@@ -289,24 +339,24 @@ def test_errors_are_sanitized_and_never_leak_token(kind: str, expected_code: str
     clock = FakeClock(END)
     secret = "credential-not-for-logs-9f8e7d"
 
-    def send(_: httpx2.Request) -> httpx2.Response:
+    def send(_request: urllib.request.Request, _timeout: float) -> FakeResponse:
         if kind == "connect_error":
-            raise httpx2.ConnectError(f"failed with {secret}")
-        if kind == "read_error":
-            raise httpx2.ReadError(f"socket error {secret}")
+            raise ConnectionRefusedError(f"failed with {secret}")
+        if kind == "remote_disconnected":
+            raise http.client.RemoteDisconnected(f"socket error {secret}")
         if kind == "read_timeout":
-            raise httpx2.ReadTimeout(f"timeout {secret}")
+            raise TimeoutError(f"timeout {secret}")
         if kind == "status_403":
-            return httpx2.Response(403, content=f"denied {secret}".encode())
+            return FakeResponse(403, content=f"denied {secret}".encode())
         if kind == "status_500":
-            return httpx2.Response(500, content=f"boom {secret}".encode())
+            return FakeResponse(500, content=f"boom {secret}".encode())
         if kind == "corrupt_gzip":
-            return httpx2.Response(
+            return FakeResponse(
                 200,
                 headers={"Content-Encoding": "gzip"},
-                stream=httpx2.ByteStream(f"corrupt {secret}".encode()),
+                content=f"corrupt {secret}".encode(),
             )
-        return httpx2.Response(200, content=f"not-json {secret}".encode())
+        return FakeResponse(200, content=f"not-json {secret}".encode())
 
     plugin, cap = open_capability(clock, send, token=secret)
     try:
@@ -323,9 +373,9 @@ def test_timeout_budget_clamps_to_remaining_deadline_and_rejects_expired_before_
     clock = FakeClock(END - timedelta(seconds=1.5))
     timeouts: list[float] = []
 
-    def send(request: httpx2.Request) -> httpx2.Response:
-        timeouts.append(request.extensions["timeout"]["read"])
-        return httpx2.Response(200, json=make_payload(["000001"]))
+    def send(_request: urllib.request.Request, timeout: float) -> FakeResponse:
+        timeouts.append(timeout)
+        return FakeResponse(200, json_body=make_payload(["000001"]))
 
     plugin, cap = open_capability(clock, send)
     try:
@@ -344,7 +394,7 @@ def test_timeout_budget_clamps_to_remaining_deadline_and_rejects_expired_before_
 
 def test_unknown_strategy_missing_token_and_stop_signal_skip_network() -> None:
     clock = FakeClock(END)
-    plugin, cap = open_capability(clock, lambda _: pytest.fail("不得发起网络请求"))
+    plugin, cap = open_capability(clock, lambda *_: pytest.fail("不得发起网络请求"))
     try:
         with pytest.raises(Rejected) as unknown_exc:
             cap.read("unknown_strategy", START.date(), END + timedelta(minutes=1))
@@ -358,10 +408,75 @@ def test_unknown_strategy_missing_token_and_stop_signal_skip_network() -> None:
     finally:
         plugin.close()
 
-    empty_plugin, empty_cap = open_capability(clock, lambda _: pytest.fail("无凭据不得联网"), token="")
+    empty_plugin, empty_cap = open_capability(clock, lambda *_: pytest.fail("无凭据不得联网"), token="")
     try:
         with pytest.raises(Rejected) as missing_exc:
             empty_cap.read("auction_long", START.date(), END + timedelta(minutes=1))
         assert missing_exc.value.problem.code == "read_failed"
     finally:
         empty_plugin.close()
+
+
+def test_default_urllib_opener_decodes_gzip_and_handles_404_without_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def do_GET(self) -> None:
+            strategy = parse_qs(urlsplit(self.path).query).get("strategy", [""])[0]
+            assert "gzip" in self.headers.get("Accept-Encoding", "").lower()
+            if strategy == "auction_long":
+                body = gzip.compress(json.dumps(make_payload(["000001", "688001"])).encode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if strategy == "morning_star":
+                body = gzip.compress(json.dumps({"ok": False, "error": {"code": "no_data"}}).encode("utf-8"))
+                self.send_response(404)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(500)
+            self.end_headers()
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+    clock = FakeClock(END)
+    port = server.server_address[1]
+    plugin = Plugin(
+        {"endpoint": f"http://127.0.0.1:{port}/quant_api/v1/", "token": "loopback-secret"},
+        PluginContext(clock=clock),
+    )
+    plugin.start()
+    cap = plugin.capability(SOURCES_CAPABILITY_ID)
+    assert isinstance(cap, SourcesCapability)
+    try:
+        deadline = END + timedelta(minutes=1)
+
+        ok_obs = cap.read("auction_long", START.date(), deadline)
+        assert ok_obs.status == "complete"
+        assert ok_obs.members == (Security("SH", "688001"), STOCK)
+
+        pending_obs = cap.read("morning_star", START.date(), deadline)
+        assert pending_obs.status == "pending"
+        assert pending_obs.members == ()
+
+        server_err = cap.read("half_past_ten", START.date(), deadline)
+        assert server_err.status == "failed"
+        assert server_err.problem is not None and server_err.problem.code == "read_failed"
+    finally:
+        plugin.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

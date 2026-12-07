@@ -4,9 +4,7 @@ version = "1.0.0"
 description = "Gushi 选股来源源码插件"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = [
-  "httpx2>=2.17,<3",
-]
+dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3", "ruff>=0.11", "ty>=0.0.1"]

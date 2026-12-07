@@ -6,14 +6,13 @@
 
 1. 停止工作台，将本仓库完整目录放入 `<工作台>/plugins/gushi/`。
 2. 更新时先把旧目录移出 `plugins/` 留作备份，再放入新目录。
-3. 在工作台根目录运行：
+3. 在工作台根目录运行离线契约检查：
 
    ```powershell
-   .\.venv\Scripts\python.exe -m pip install plugins\gushi
    .\.venv\Scripts\python.exe -m app.plugin_api check plugins\gushi
    ```
 
-   插件依赖声明在本目录的 `pyproject.toml`，该命令仅向当前虚拟环境安装依赖与元数据；插件源码仍由工作台从目录加载。声明检查不会调用 `start()`，也不会发起网络请求。
+   本插件仅使用 Python 标准库，无额外第三方运行依赖，无需安装外部依赖包；插件源码直接由工作台从目录加载。声明检查不会调用 `start()`，也不会发起网络请求。
 
 ## 配置与启用
 
@@ -31,7 +30,7 @@
 
 ## 开发检查
 
-先在目标工作台完成开发环境初始化并安装本插件依赖。当本仓库位于 `<工作台>/plugins/gushi/` 时，在插件目录使用工作台虚拟环境运行：
+先在目标工作台完成开发环境初始化。当本仓库位于 `<工作台>/plugins/gushi/` 时，在插件目录使用工作台虚拟环境运行：
 
 ```powershell
 ..\..\.venv\Scripts\python.exe -m pytest -q

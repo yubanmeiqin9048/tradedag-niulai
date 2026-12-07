@@ -4,10 +4,12 @@ Gushi 同进程插件（选股来源能力 v1）：分离插件容器与选股�
 
 from __future__ import annotations
 
+import gzip
 import json
+import zlib
 from datetime import date, datetime, time, timedelta, timezone
-from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urlsplit
+from typing import Any, ClassVar
+from urllib.parse import urlencode, urlsplit
 
 from app.plugin_api import (
     Clock,
@@ -28,9 +30,6 @@ from app.plugin_api.sources import (
     SourceStrategy,
     StopSignal,
 )
-
-if TYPE_CHECKING:
-    import httpx2
 
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -55,11 +54,11 @@ class GushiSourcesCapability(SourcesCapability):
     Gushi 选股来源能力对象（v1）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
     """
 
-    def __init__(self, clock: Clock, *, endpoint: str, token: str, transport: httpx2.BaseTransport) -> None:
+    def __init__(self, clock: Clock, *, endpoint: str, token: str, opener: Any) -> None:
         self._clock = clock
         self._endpoint = endpoint.rstrip("/") + "/pools"
         self._token = token
-        self._transport = transport
+        self._opener = opener
 
     def strategies(self) -> tuple[SourceStrategy, ...]:
         """
@@ -127,18 +126,18 @@ class GushiSourcesCapability(SourcesCapability):
         cutoff: datetime | None,
         observed: tuple[ObservedMember, ...],
     ) -> SourceObservation:
-        import httpx2
+        import http.client
+        import urllib.request
 
-        request = httpx2.Request(
-            "GET",
-            self._endpoint,
-            params={"key": self._token, "date": trading_date.isoformat(), "strategy": strategy_id},
-            headers={"Accept-Encoding": "gzip, deflate"},
-            extensions={"timeout": httpx2.Timeout(timeout_seconds).as_dict()},
+        query = urlencode({"key": self._token, "date": trading_date.isoformat(), "strategy": strategy_id})
+        request = urllib.request.Request(
+            f"{self._endpoint}?{query}",
+            headers={"Accept-Encoding": "gzip"},
+            method="GET",
         )
         try:
-            response = self._transport.handle_request(request)
-        except (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError, OSError):
+            response = self._opener.open(request, timeout=timeout_seconds)
+        except (OSError, http.client.HTTPException):
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
@@ -146,18 +145,24 @@ class GushiSourcesCapability(SourcesCapability):
                 cutoff=cutoff,
             )
         try:
-            if response.status_code not in (200, 404):
+            if response.status not in (200, 404):
                 return SourceObservation(
                     "failed",
                     problem=Problem("read_failed", "来源拒绝请求或服务不可用。"),
                     next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
                     cutoff=cutoff,
                 )
-            raw = json.loads(response.read())
+            body = response.read()
+            encoding = (response.headers.get("Content-Encoding") or "").strip().lower()
+            if encoding == "gzip":
+                body = gzip.decompress(body)
+            elif encoding not in ("", "identity"):
+                raise ValueError
+            raw = json.loads(body)
             if not isinstance(raw, dict):
                 raise TypeError
             if (
-                response.status_code == 404
+                response.status == 404
                 and raw.get("ok") is False
                 and isinstance(raw.get("error"), dict)
                 and raw["error"].get("code") == "no_data"
@@ -171,7 +176,7 @@ class GushiSourcesCapability(SourcesCapability):
                     cutoff=cutoff,
                     replace=False,
                 )
-            if response.status_code != 200 or raw.get("ok") is not True:
+            if response.status != 200 or raw.get("ok") is not True:
                 raise ValueError
             data = raw["data"]
             if not isinstance(data, dict):
@@ -190,17 +195,17 @@ class GushiSourcesCapability(SourcesCapability):
                 if (market := market_for(code)) is None:
                     raise ValueError
                 securities[Security(market, code)] = name.strip()
-        except (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError, OSError):
-            return SourceObservation(
-                "failed",
-                problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
-                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
-                cutoff=cutoff,
-            )
-        except (KeyError, AttributeError, TypeError, ValueError, httpx2.DecodingError):
+        except (KeyError, AttributeError, TypeError, ValueError, EOFError, gzip.BadGzipFile, zlib.error):
             return SourceObservation(
                 "failed",
                 problem=Problem("invalid", "候选响应格式、身份或数量不符，等待重试。"),
+                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+            )
+        except (OSError, http.client.HTTPException):
+            return SourceObservation(
+                "failed",
+                problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
                 next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
@@ -236,8 +241,8 @@ class GushiPlugin(Plugin):
     """
     Gushi 插件容器（框架 v1 / 选股来源能力 v1）。
 
-    构造阶段仅保存配置与上下文，不导入 `httpx2` 或发起网络连接；
-    `start()` 按需导入 `httpx2` 并创建传输层与能力对象；`close()` 幂等关闭传输层。
+    构造阶段仅保存配置与上下文，不导入标准库网络模块或发起网络连接；
+    `start()` 按需创建 `urllib.request.OpenerDirector` 与能力对象；`close()` 幂等关闭。
     """
 
     plugin_id: ClassVar[str] = "gushi"
@@ -245,18 +250,18 @@ class GushiPlugin(Plugin):
     version: ClassVar[str] = "1.0.0"
     framework_version: ClassVar[int] = 1
     capabilities: ClassVar[dict[str, int]] = {"sources": 1}
-    dependencies: ClassVar[tuple[str, ...]] = ("httpx2>=2.17,<3",)
+    dependencies: ClassVar[tuple[str, ...]] = ()
 
     def __init__(
         self,
         config: dict[str, ConfigValue],
         context: PluginContext,
         *,
-        transport: Any = None,
+        opener: Any = None,
     ) -> None:
         super().__init__(config, context)
-        self._injected_transport = transport
-        self._transport: Any = None
+        self._injected_opener = opener
+        self._opener: Any = None
         self._capability: GushiSourcesCapability | None = None
 
     @classmethod
@@ -320,19 +325,22 @@ class GushiPlugin(Plugin):
 
     def start(self) -> None:
         """
-        延迟导入 `httpx2`，准备传输层并构建选股来源能力对象。
+        按需准备标准库 HTTP opener 并构建选股来源能力对象。
         """
-        import httpx2
+        if self._injected_opener is not None:
+            opener = self._injected_opener
+        else:
+            import urllib.request
 
-        transport = (
-            self._injected_transport if self._injected_transport is not None else httpx2.HTTPTransport(trust_env=False)
-        )
-        self._transport = transport
+            opener = urllib.request.OpenerDirector()
+            opener.add_handler(urllib.request.HTTPHandler())
+            opener.add_handler(urllib.request.HTTPSHandler())
+        self._opener = opener
         self._capability = GushiSourcesCapability(
             self.context.clock,
             endpoint=str(self.config["endpoint"]),
             token=str(self.config["token"]),
-            transport=transport,
+            opener=opener,
         )
 
     def capability(self, capability_id: str) -> object | None:
@@ -348,10 +356,10 @@ class GushiPlugin(Plugin):
 
     def close(self) -> None:
         """
-        幂等关闭底层 HTTP 传输层并清除能力对象引用。
+        幂等关闭底层 HTTP opener 并清除能力对象引用。
         """
-        transport = self._transport
-        self._transport = None
+        opener = self._opener
+        self._opener = None
         self._capability = None
-        if transport is not None:
-            transport.close()
+        if opener is not None:
+            opener.close()
