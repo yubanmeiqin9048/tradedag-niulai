@@ -1,5 +1,5 @@
 """
-Gushi 同进程插件（选股来源能力 v1）：分离插件容器与选股来源能力对象，模块导入无副作用。
+Niulai 同进程插件（选股来源能力 v1）：分离插件容器与选股来源能力对象，模块导入无副作用。
 """
 
 from __future__ import annotations
@@ -49,9 +49,9 @@ POLL_SECONDS = 10
 READ_SECONDS = 5
 
 
-class GushiSourcesCapability(SourcesCapability):
+class NiulaiSourcesCapability(SourcesCapability):
     """
-    Gushi 选股来源能力对象（v1）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
+    Niulai 选股来源能力对象（v1）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
     """
 
     def __init__(self, clock: Clock, *, endpoint: str, token: str, opener: Any) -> None:
@@ -62,7 +62,7 @@ class GushiSourcesCapability(SourcesCapability):
 
     def strategies(self) -> tuple[SourceStrategy, ...]:
         """
-        返回 Gushi 支持的外部策略目录；目录为常量，不发起网络请求。
+        返回 Niulai 支持的外部策略目录；目录为常量，不发起网络请求。
 
         :return: 外部策略目录元组。
         """
@@ -78,9 +78,9 @@ class GushiSourcesCapability(SourcesCapability):
         stop: StopSignal | None = None,
     ) -> SourceObservation:
         """
-        向 Gushi 读取一次指定策略与交易日的候选观测，并按分批发布窗口规则判断完整性。
+        向 Niulai 读取一次指定策略与交易日的候选观测，并按分批发布窗口规则判断完整性。
 
-        :param strategy_id: Gushi 策略标识。
+        :param strategy_id: Niulai 策略标识。
         :param trading_date: 本次交易日（北京时间自然日）。
         :param deadline: 宿主允许本次读取的最晚截止时刻。
         :param observed: 宿主已累计的先前观测成员，用于 09:27-09:30 分批策略统计来源观测批次。
@@ -237,16 +237,16 @@ class GushiSourcesCapability(SourcesCapability):
         )
 
 
-class GushiPlugin(Plugin):
+class NiulaiPlugin(Plugin):
     """
-    Gushi 插件容器（框架 v1 / 选股来源能力 v1）。
+    Niulai 插件容器（框架 v1 / 选股来源能力 v1）。
 
     构造阶段仅保存配置与上下文，不导入标准库网络模块或发起网络连接；
     `start()` 按需创建 `urllib.request.OpenerDirector` 与能力对象；`close()` 幂等关闭。
     """
 
-    plugin_id: ClassVar[str] = "gushi"
-    name: ClassVar[str] = "Gushi 选股来源"
+    plugin_id: ClassVar[str] = "niulai"
+    name: ClassVar[str] = "Niulai 选股来源"
     version: ClassVar[str] = "1.0.0"
     framework_version: ClassVar[int] = 1
     capabilities: ClassVar[dict[str, int]] = {"sources": 1}
@@ -262,12 +262,12 @@ class GushiPlugin(Plugin):
         super().__init__(config, context)
         self._injected_opener = opener
         self._opener: Any = None
-        self._capability: GushiSourcesCapability | None = None
+        self._capability: NiulaiSourcesCapability | None = None
 
     @classmethod
     def config_fields(cls) -> tuple[ConfigField, ...]:
         """
-        声明 Gushi 接口地址与访问凭据字段。
+        声明 Niulai 接口地址与访问凭据字段。
 
         :return: 有序配置字段元组。
         """
@@ -276,7 +276,7 @@ class GushiPlugin(Plugin):
                 "endpoint",
                 "接口地址",
                 "text",
-                "Gushi 选股接口根地址，须使用 http 或 https 协议",
+                "Niulai 选股接口根地址，须使用 http 或 https 协议",
                 required=True,
                 default=DEFAULT_ENDPOINT,
             ),
@@ -284,7 +284,7 @@ class GushiPlugin(Plugin):
                 "token",
                 "访问凭据",
                 "secret",
-                "Gushi 接口访问 token；保存后仅显示已设置状态，不回显内容",
+                "Niulai 接口访问 token；保存后仅显示已设置状态，不回显内容",
                 required=True,
                 default=None,
             ),
@@ -336,7 +336,7 @@ class GushiPlugin(Plugin):
             opener.add_handler(urllib.request.HTTPHandler())
             opener.add_handler(urllib.request.HTTPSHandler())
         self._opener = opener
-        self._capability = GushiSourcesCapability(
+        self._capability = NiulaiSourcesCapability(
             self.context.clock,
             endpoint=str(self.config["endpoint"]),
             token=str(self.config["token"]),
@@ -348,7 +348,7 @@ class GushiPlugin(Plugin):
         按能力标识返回选股来源能力对象；未启动或非选股来源能力返回 None。
 
         :param capability_id: 宿主请求的能力标识。
-        :return: `GushiSourcesCapability` 实例或 None。
+        :return: `NiulaiSourcesCapability` 实例或 None。
         """
         if capability_id == "sources":
             return self._capability

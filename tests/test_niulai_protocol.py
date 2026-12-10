@@ -1,5 +1,5 @@
 """
-通过 Gushi 插件公开契约与内存 opener 替身验证协议解析、gzip 解压、超时、分批窗口与错误脱敏。
+通过 Niulai 插件公开契约与内存 opener 替身验证协议解析、gzip 解压、超时、分批窗口与错误脱敏。
 """
 
 import gzip
@@ -17,7 +17,7 @@ import pytest
 from app.plugin_api import PluginContext, Rejected, Security
 from app.plugin_api.sources import SOURCES_CAPABILITY_ID, ObservedMember, SourcesCapability, SourceStrategy
 
-from gushi import Plugin
+from niulai import Plugin
 
 BJ = timezone(timedelta(hours=8))
 START = datetime(2026, 11, 20, 9, 27, tzinfo=BJ)
