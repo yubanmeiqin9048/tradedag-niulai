@@ -1,24 +1,24 @@
-# Gushi 1.0.0 选股来源插件
+# Niulai 1.0.0 选股来源插件
 
-本仓库为独立维护的 [trading](https://github.com/yubanmeiqin9048/trading) 选股来源插件，用于在工作台中接入 Gushi 选股接口，提供策略目录与单次原始候选观测读取。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 `trading` 工作台。
+本仓库为独立维护的 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 选股来源插件，用于在工作台中接入 Gushi 选股接口，提供策略目录与单次原始候选观测读取。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 TradeDAG 工作台。
 
 ## 安装与更新
 
-1. 停止工作台，将本仓库完整目录放入 `<工作台>/plugins/gushi/`。
+1. 停止工作台，将本仓库完整目录放入 `<工作台>/plugins/niulai/`。
 2. 更新时先把旧目录移出 `plugins/` 留作备份，再放入新目录。
 3. 在工作台根目录运行离线契约检查：
 
    ```powershell
-   .\.venv\Scripts\python.exe -m app.plugin_api check plugins\gushi
+   .\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
    ```
 
    本插件仅使用 Python 标准库，无额外第三方运行依赖，无需安装外部依赖包；插件源码直接由工作台从目录加载。声明检查不会调用 `start()`，也不会发起网络请求。
 
 ## 配置与启用
 
-1. 在工作台的插件设置中为“选股来源”能力选用 `gushi`，填写以下字段并保存：
-   - **接口地址（`endpoint`）**：Gushi 选股接口根地址，默认为 `https://www.gushi.in/quant_api/v1/`，须使用 `http` 或 `https` 协议。
-   - **访问凭据（`token`）**：Gushi 接口访问 token；类型为 `secret`，保存后仅显示已设置状态，不回显内容。
+1. 在工作台的插件设置中为“选股来源”能力选用 `niulai`，填写以下字段并保存：
+   - **接口地址（`endpoint`）**：选股接口根地址，默认为 `https://www.gushi.in/quant_api/v1/`，须使用 `http` 或 `https` 协议。
+   - **访问凭据（`token`）**：选股接口访问 token；类型为 `secret`，保存后仅显示已设置状态，不回显内容。
 2. 重启工作台，使插件选择与配置生效。后续修改配置或更新插件同样需要重启。
 
 ## 使用须知
@@ -30,7 +30,7 @@
 
 ## 开发检查
 
-先在目标工作台完成开发环境初始化。当本仓库位于 `<工作台>/plugins/gushi/` 时，在插件目录使用工作台虚拟环境运行：
+先在目标工作台完成开发环境初始化。当本仓库位于 `<工作台>/plugins/niulai/` 时，在插件目录使用工作台虚拟环境运行：
 
 ```powershell
 ..\..\.venv\Scripts\python.exe -m pytest -q
@@ -42,5 +42,5 @@
 在工作台根目录运行离线契约检查：
 
 ```powershell
-.\.venv\Scripts\python.exe -m app.plugin_api check plugins\gushi
+.\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
 ```

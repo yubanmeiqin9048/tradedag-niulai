@@ -1,5 +1,5 @@
 """
-验证 Gushi 选股来源插件容器契约、两步生命周期、离线检查、配置校验与零副作用导入。
+验证 Niulai 选股来源插件容器契约、两步生命周期、离线检查、配置校验与零副作用导入。
 """
 
 import ast
@@ -34,7 +34,7 @@ def test_import_has_no_side_effects_and_defers_network_modules() -> None:
         "import json, sys\n"
         f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
         f"sys.path.insert(0, {str(PLUGIN_DIR.parent)!r})\n"
-        "import gushi\n"
+        "import niulai\n"
         "loaded = [name for name in ('httpx2', 'httpcore', 'ssl', 'urllib.request', 'http.client') "
         "if any(mod == name or mod.startswith(name + '.') for mod in sys.modules)]\n"
         "print(json.dumps(loaded))\n"
@@ -57,7 +57,7 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
         capability_versions={SOURCES_CAPABILITY_ID: SOURCES_API_VERSION},
     )
     assert ok, message
-    assert "gushi" in message
+    assert "niulai" in message
     assert "未调用 start()" in message
 
     bad_config = tmp_path / "bad.json"
@@ -77,10 +77,10 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
 
 
 def test_plugin_metadata_and_config_validation() -> None:
-    from gushi import Plugin
+    from niulai import Plugin
 
-    assert Plugin.plugin_id == "gushi"
-    assert Plugin.name == "Gushi 选股来源"
+    assert Plugin.plugin_id == "niulai"
+    assert Plugin.name == "Niulai 选股来源"
     assert Plugin.version == "1.0.0"
     assert Plugin.framework_version == FRAMEWORK_VERSION
     assert Plugin.capabilities == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
@@ -135,7 +135,7 @@ def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_h
         f"sys.path.insert(0, {str(PLUGIN_DIR.parent)!r})\n"
         "from app.plugin_api import PluginContext, SystemClock\n"
         "from app.plugin_api.sources import SOURCES_CAPABILITY_ID, SourcesCapability\n"
-        "from gushi import Plugin\n"
+        "from niulai import Plugin\n"
         "plugin = Plugin({'endpoint': 'https://www.gushi.in/quant_api/v1/', 'token': 'tok'}, "
         "PluginContext(clock=SystemClock()))\n"
         "before_urllib = 'urllib.request' in sys.modules\n"
@@ -180,7 +180,7 @@ def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_h
 
 
 def test_close_closes_injected_opener_idempotently() -> None:
-    from gushi import Plugin
+    from niulai import Plugin
 
     opener = Mock()
     plugin = Plugin(

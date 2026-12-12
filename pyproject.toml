@@ -1,7 +1,7 @@
 [project]
-name = "gushi-sources"
+name = "niulai-sources"
 version = "1.0.0"
-description = "Gushi 选股来源源码插件"
+description = "Niulai 选股来源源码插件"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
@@ -21,7 +21,7 @@ line-length = 120
 extend-select = ["B", "W", "PERF", "UP", "I", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["gushi"]
+known-first-party = ["niulai"]
 
 [tool.ty.environment]
 python = "../../.venv"
