@@ -1,5 +1,5 @@
 """
-Niulai 选股来源同进程插件（选股来源能力 v1，对接 Gushi 选股接口）：分离插件容器与选股来源能力对象，模块导入无副作用。
+Niulai 选股来源同进程插件（选股来源能力 v1，对接 Niulai 选股接口）：分离插件容器与选股来源能力对象，模块导入无副作用。
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ READ_SECONDS = 5
 
 class NiulaiSourcesCapability(SourcesCapability):
     """
-    Niulai 选股来源能力对象（v1，对接 Gushi 选股接口）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
+    Niulai 选股来源能力对象（v1，对接 Niulai 选股接口）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
     """
 
     def __init__(self, clock: Clock, *, endpoint: str, token: str, opener: Any) -> None:
@@ -239,7 +239,7 @@ class NiulaiSourcesCapability(SourcesCapability):
 
 class NiulaiPlugin(Plugin):
     """
-    Niulai 插件容器（框架 v1 / 选股来源能力 v1，对接 Gushi 选股接口）。
+    Niulai 插件容器（框架 v1 / 选股来源能力 v1，对接 Niulai 选股接口）。
 
     构造阶段仅保存配置与上下文，不导入标准库网络模块或发起网络连接；
     `start()` 按需创建 `urllib.request.OpenerDirector` 与能力对象；`close()` 幂等关闭。

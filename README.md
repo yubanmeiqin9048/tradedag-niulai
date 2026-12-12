@@ -1,6 +1,6 @@
 # Niulai 1.0.0 选股来源插件
 
-本仓库为独立维护的 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 选股来源插件，用于在工作台中接入 Gushi 选股接口，提供策略目录与单次原始候选观测读取。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 TradeDAG 工作台。
+本仓库为独立维护的 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 选股来源插件，用于在工作台中接入 Niulai 选股接口，提供策略目录与单次原始候选观测读取。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 TradeDAG 工作台。
 
 ## 安装与更新
 
