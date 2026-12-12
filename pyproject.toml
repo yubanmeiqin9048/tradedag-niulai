@@ -1,7 +1,7 @@
 [project]
-name = "niulai-sources"
+name = "tradedag-niulai"
 version = "1.0.0"
-description = "Niulai 选股来源源码插件"
+description = "TradeDAG Niulai 选股来源源码插件"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
