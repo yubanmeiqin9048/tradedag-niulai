@@ -1,5 +1,5 @@
 """
-Niulai 选股来源源码目录插件入口；由工作台发现并包装执行。
+工作台从此模块加载 Niulai 选股来源插件。
 """
 
 from .plugin import NiulaiPlugin as Plugin

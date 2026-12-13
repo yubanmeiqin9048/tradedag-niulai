@@ -1,5 +1,5 @@
 """
-Niulai 选股来源同进程插件（选股来源能力 v1，对接 Niulai 选股接口）：分离插件容器与选股来源能力对象，模块导入无副作用。
+Niulai 插件与宿主在同一进程运行。容器和选股来源能力 v1 分开实现，导入模块时不连接选股接口。
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ class NiulaiSourcesCapability(SourcesCapability):
 
     def strategies(self) -> tuple[SourceStrategy, ...]:
         """
-        返回选股来源支持的外部策略目录；目录为常量，不发起网络请求。
+        返回内置策略目录，不发起网络请求。
 
         :return: 外部策略目录元组。
         """
