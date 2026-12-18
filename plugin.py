@@ -142,7 +142,7 @@ class NiulaiSourcesCapability(SourcesCapability):
         )
         try:
             response = self._opener.open(request, timeout=timeout_seconds)
-        except (OSError, http.client.HTTPException):
+        except OSError, http.client.HTTPException:
             if logger is not None:
                 logger.exception("niulai.connect_failed", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
@@ -206,7 +206,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 if (market := market_for(code)) is None:
                     raise ValueError
                 securities[Security(market, code)] = name.strip()
-        except (KeyError, AttributeError, TypeError, ValueError, EOFError, gzip.BadGzipFile, zlib.error):
+        except KeyError, AttributeError, TypeError, ValueError, EOFError, gzip.BadGzipFile, zlib.error:
             if logger is not None:
                 logger.exception("niulai.invalid_response", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
@@ -215,7 +215,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
-        except (OSError, http.client.HTTPException):
+        except OSError, http.client.HTTPException:
             if logger is not None:
                 logger.exception("niulai.read_failed", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(

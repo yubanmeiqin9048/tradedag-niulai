@@ -1,6 +1,6 @@
 # tradedag-niulai（1.0.0 选股来源插件）
 
-`niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源插件。它提供策略目录，每次读取返回一次 Niulai 候选观测结果。需要 Python 3.12+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 TradeDAG 工作台。
+`niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源插件。它提供策略目录，每次读取返回一次 Niulai 候选观测结果。需要 Python 3.14+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 TradeDAG 工作台。
 
 ## 安装与更新
 

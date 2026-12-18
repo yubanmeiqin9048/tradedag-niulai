@@ -3,7 +3,7 @@ name = "tradedag-niulai"
 version = "1.0.0"
 description = "TradeDAG Niulai 选股来源源码插件"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = []
 
 [project.optional-dependencies]
@@ -14,7 +14,7 @@ testpaths = ["tests"]
 pythonpath = ["..", "../..", "tests"]
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py314"
 line-length = 120
 
 [tool.ruff.lint]
