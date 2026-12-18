@@ -364,6 +364,8 @@ def test_errors_are_sanitized_and_never_leak_token(kind: str, expected_code: str
         assert obs.status == "failed"
         assert obs.problem is not None and obs.problem.code == expected_code
         assert obs.next_check_at == END + timedelta(seconds=10)
+        assert "niulai." in caplog.text and "auction_long" in caplog.text
+        assert "https://" not in caplog.text
         assert secret not in str(obs.problem) + caplog.text
     finally:
         plugin.close()

@@ -31,6 +31,11 @@ from app.plugin_api.sources import (
     StopSignal,
 )
 
+try:
+    from app.plugin_api import logger
+except ImportError:  # 兼容尚未提供诊断接口的框架 v1 宿主。
+    logger = None
+
 _BEIJING = timezone(timedelta(hours=8))
 
 DEFAULT_ENDPOINT = "https://www.gushi.in/quant_api/v1/"
@@ -138,6 +143,8 @@ class NiulaiSourcesCapability(SourcesCapability):
         try:
             response = self._opener.open(request, timeout=timeout_seconds)
         except (OSError, http.client.HTTPException):
+            if logger is not None:
+                logger.exception("niulai.connect_failed", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
@@ -146,6 +153,10 @@ class NiulaiSourcesCapability(SourcesCapability):
             )
         try:
             if response.status not in (200, 404):
+                if logger is not None:
+                    logger.error(
+                        "niulai.http_failed", plugin_id="niulai", strategy_id=strategy_id, http_status=response.status
+                    )
                 return SourceObservation(
                     "failed",
                     problem=Problem("read_failed", "来源拒绝请求或服务不可用。"),
@@ -196,6 +207,8 @@ class NiulaiSourcesCapability(SourcesCapability):
                     raise ValueError
                 securities[Security(market, code)] = name.strip()
         except (KeyError, AttributeError, TypeError, ValueError, EOFError, gzip.BadGzipFile, zlib.error):
+            if logger is not None:
+                logger.exception("niulai.invalid_response", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
                 "failed",
                 problem=Problem("invalid", "候选响应格式、身份或数量不符，等待重试。"),
@@ -203,6 +216,8 @@ class NiulaiSourcesCapability(SourcesCapability):
                 cutoff=cutoff,
             )
         except (OSError, http.client.HTTPException):
+            if logger is not None:
+                logger.exception("niulai.read_failed", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
