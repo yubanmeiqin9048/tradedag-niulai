@@ -1,7 +1,3 @@
-"""
-Niulai 插件与宿主在同一进程运行。容器和选股来源能力 v1 分开实现，导入模块时不连接选股接口。
-"""
-
 from __future__ import annotations
 
 import gzip
@@ -55,10 +51,6 @@ READ_SECONDS = 5
 
 
 class NiulaiSourcesCapability(SourcesCapability):
-    """
-    Niulai 选股来源能力对象（v1，对接 Niulai 选股接口）；负责策略目录、HTTP 协议校验与 09:27-09:30 分批发布窗口判断，不接触数据库。
-    """
-
     def __init__(self, clock: Clock, *, endpoint: str, token: str, opener: Any) -> None:
         self._clock = clock
         self._endpoint = endpoint.rstrip("/") + "/pools"

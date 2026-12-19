@@ -1,7 +1,3 @@
-"""
-通过 Niulai 插件公开契约与内存 opener 替身验证协议解析、gzip 解压、超时、分批窗口与错误脱敏。
-"""
-
 import gzip
 import http.client
 import http.server

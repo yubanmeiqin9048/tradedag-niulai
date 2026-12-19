@@ -1,7 +1,3 @@
-"""
-验证 Niulai 选股来源插件容器契约、两步生命周期、离线检查、配置校验与零副作用导入。
-"""
-
 import ast
 import json
 import subprocess
