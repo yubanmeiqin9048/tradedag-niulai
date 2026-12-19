@@ -195,7 +195,7 @@ class NiulaiSourcesCapability(SourcesCapability):
             rows = data["stock_list"]
             if not isinstance(rows, list) or data["trading_date"] != trading_date.isoformat():
                 raise ValueError
-            securities: dict[Security, str] = {}
+            securities: dict[tuple[str, str], Security] = {}
             for row in rows:
                 if not isinstance(row, dict):
                     raise TypeError
@@ -205,7 +205,10 @@ class NiulaiSourcesCapability(SourcesCapability):
                     raise TypeError
                 if (market := market_for(code)) is None:
                     raise ValueError
-                securities[Security(market, code)] = name.strip()
+                key = (market, code)
+                security = Security(market, code, name)
+                if security.name or key not in securities:
+                    securities[key] = security
         except KeyError, AttributeError, TypeError, ValueError, EOFError, gzip.BadGzipFile, zlib.error:
             if logger is not None:
                 logger.exception("niulai.invalid_response", plugin_id="niulai", strategy_id=strategy_id)
@@ -227,7 +230,7 @@ class NiulaiSourcesCapability(SourcesCapability):
         finally:
             response.close()
         now = self._clock.now()
-        ordered = tuple(sorted(securities, key=lambda sec: (sec.market, sec.code)))
+        ordered = tuple(securities[key] for key in sorted(securities))
         if publishing:
             seen = {member.security: member.first_seen_at for member in observed}
             for security in ordered:
@@ -236,7 +239,6 @@ class NiulaiSourcesCapability(SourcesCapability):
             return SourceObservation(
                 "complete" if complete else "pending",
                 members=ordered,
-                names=securities,
                 received_at=now,
                 next_check_at=None if complete else now + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
@@ -245,7 +247,6 @@ class NiulaiSourcesCapability(SourcesCapability):
         return SourceObservation(
             "complete",
             members=ordered,
-            names=securities,
             received_at=now,
             cutoff=None,
             replace=True,

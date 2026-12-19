@@ -143,11 +143,28 @@ def test_decodes_gzip_validates_and_orders_distinct_candidates() -> None:
         obs = cap.read("auction_long", START.date(), END + timedelta(minutes=1))
         assert obs.status == "complete"
         assert obs.members == (Security("SH", "688001"), STOCK)
-        assert obs.names == {Security("SH", "688001"): "样本01", STOCK: "样本01"}
+        assert [security.name for security in obs.members] == ["样本01", "样本01"]
         assert obs.received_at == END
         assert obs.cutoff is None
         assert obs.replace is True
         assert len(sent_responses) == 1 and sent_responses[0].closed
+    finally:
+        plugin.close()
+
+
+def test_duplicate_rows_keep_latest_nonblank_name_per_security() -> None:
+    payload = make_payload(["000001", "000002", "000001", "000001"])
+    rows = payload["data"]["stock_list"]
+    rows[1]["stock_name"] = " "
+    rows[2]["stock_name"] = " 新名称 "
+    rows[3]["stock_name"] = ""
+    plugin, cap = open_capability(FakeClock(END), lambda *_: FakeResponse(200, json_body=payload))
+    try:
+        result = cap.read("auction_long", START.date(), END + timedelta(minutes=1))
+        assert [(security.code, security.name) for security in result.members] == [
+            ("000001", "新名称"),
+            ("000002", None),
+        ]
     finally:
         plugin.close()
 
@@ -191,6 +208,7 @@ def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(s
         make_payload(["000001", "000002"], strategy=strategy_id),
         make_payload([], strategy=strategy_id),
     ]
+    responses[1]["data"]["stock_list"][0]["stock_name"] = "新名称"
     calls: list[datetime] = []
 
     def send(_request: urllib.request.Request, _timeout: float) -> FakeResponse:
@@ -217,10 +235,11 @@ def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(s
         assert batch1.next_check_at == START + timedelta(seconds=10)
         assert batch1.replace is False
 
-        observed = (ObservedMember(STOCK, START, "样本01"),)
+        observed = (ObservedMember(batch1.members[0], START),)
         clock.at = START + timedelta(seconds=10)
         same = cap.read(strategy_id, START.date(), day_end, observed=observed)
         assert same.status == "pending"
+        assert same.members[0].name == "新名称"
         assert same.replace is False
 
         clock.at = START + timedelta(seconds=20)
