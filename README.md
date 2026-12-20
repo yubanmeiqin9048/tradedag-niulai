@@ -12,6 +12,10 @@
    .\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
    ```
 
+   ```bash
+   ./.venv/bin/python -m app.plugin_api check plugins/niulai
+   ```
+
    工作台直接加载插件源码。插件只用 Python 标准库，无需另装依赖。声明检查不会调用 `start()`，也不会发起网络请求。
 
 ## 配置与启用
@@ -40,8 +44,19 @@
 ..\..\.venv\Scripts\ty.exe check --python ..\..\.venv\Scripts\python.exe
 ```
 
+```bash
+../../.venv/bin/python -m pytest -q
+../../.venv/bin/ruff check .
+../../.venv/bin/ruff format --check .
+../../.venv/bin/ty check --python ../../.venv/bin/python
+```
+
 在工作台根目录运行离线契约检查：
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
+```
+
+```bash
+./.venv/bin/python -m app.plugin_api check plugins/niulai
 ```
