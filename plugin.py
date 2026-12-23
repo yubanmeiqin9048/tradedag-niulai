@@ -4,7 +4,7 @@ import gzip
 import json
 import zlib
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, ClassVar
+from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from app.plugin_api import (
@@ -17,6 +17,7 @@ from app.plugin_api import (
     Problem,
     Rejected,
     Security,
+    logger,
     market_for,
 )
 from app.plugin_api.sources import (
@@ -26,11 +27,6 @@ from app.plugin_api.sources import (
     SourceStrategy,
     StopSignal,
 )
-
-try:
-    from app.plugin_api import logger
-except ImportError:  # 兼容尚未提供诊断接口的框架 v1 宿主。
-    logger = None
 
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -135,8 +131,7 @@ class NiulaiSourcesCapability(SourcesCapability):
         try:
             response = self._opener.open(request, timeout=timeout_seconds)
         except OSError, http.client.HTTPException:
-            if logger is not None:
-                logger.exception("niulai.connect_failed", plugin_id="niulai", strategy_id=strategy_id)
+            logger.exception("niulai.connect_failed", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
@@ -145,10 +140,9 @@ class NiulaiSourcesCapability(SourcesCapability):
             )
         try:
             if response.status not in (200, 404):
-                if logger is not None:
-                    logger.error(
-                        "niulai.http_failed", plugin_id="niulai", strategy_id=strategy_id, http_status=response.status
-                    )
+                logger.error(
+                    "niulai.http_failed", plugin_id="niulai", strategy_id=strategy_id, http_status=response.status
+                )
                 return SourceObservation(
                     "failed",
                     problem=Problem("read_failed", "来源拒绝请求或服务不可用。"),
@@ -202,8 +196,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 if security.name or key not in securities:
                     securities[key] = security
         except KeyError, AttributeError, TypeError, ValueError, EOFError, gzip.BadGzipFile, zlib.error:
-            if logger is not None:
-                logger.exception("niulai.invalid_response", plugin_id="niulai", strategy_id=strategy_id)
+            logger.exception("niulai.invalid_response", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
                 "failed",
                 problem=Problem("invalid", "候选响应格式、身份或数量不符，等待重试。"),
@@ -211,8 +204,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 cutoff=cutoff,
             )
         except OSError, http.client.HTTPException:
-            if logger is not None:
-                logger.exception("niulai.read_failed", plugin_id="niulai", strategy_id=strategy_id)
+            logger.exception("niulai.read_failed", plugin_id="niulai", strategy_id=strategy_id)
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
@@ -247,18 +239,12 @@ class NiulaiSourcesCapability(SourcesCapability):
 
 class NiulaiPlugin(Plugin):
     """
-    Niulai 插件容器（框架 v1 / 选股来源能力 v1，对接 Niulai 选股接口）。
+    Niulai 插件容器（框架 v2 / 选股来源能力 v1，对接 Niulai 选股接口）。
 
-    构造阶段仅保存配置与上下文，不导入标准库网络模块或发起网络连接；
-    `start()` 按需创建 `urllib.request.OpenerDirector` 与能力对象；`close()` 幂等关闭。
+    静态元数据由同目录 `plugin.toml` 声明；构造阶段仅保存配置与上下文，
+    不导入标准库网络模块或发起网络连接；`start()` 按需创建 `urllib.request.OpenerDirector`
+    与能力对象；`close()` 幂等关闭。
     """
-
-    plugin_id: ClassVar[str] = "niulai"
-    name: ClassVar[str] = "Niulai 选股来源"
-    version: ClassVar[str] = "1.0.0"
-    framework_version: ClassVar[int] = 1
-    capabilities: ClassVar[dict[str, int]] = {"sources": 1}
-    dependencies: ClassVar[tuple[str, ...]] = ()
 
     def __init__(
         self,

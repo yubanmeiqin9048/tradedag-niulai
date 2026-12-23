@@ -1,0 +1,9 @@
+plugin_id = "niulai"
+name = "Niulai 选股来源"
+version = "1.0.0"
+framework_version = 2
+requires_python = ">=3.14"
+dependencies = []
+
+[capabilities]
+sources = 1
