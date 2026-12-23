@@ -1,3 +1,4 @@
+import concurrent.futures
 import gzip
 import http.client
 import http.server
@@ -10,8 +11,14 @@ from threading import Event
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from app.plugin_api import PluginContext, Rejected, Security
-from app.plugin_api.sources import SOURCES_CAPABILITY_ID, ObservedMember, SourcesCapability, SourceStrategy
+from app.plugin_api import ConfigValue, PluginContext, Rejected, Security
+from app.plugin_api.sources import (
+    SOURCES_CAPABILITY_ID,
+    ObservedMember,
+    SourceObservation,
+    SourcesCapability,
+    SourceStrategy,
+)
 
 from niulai import Plugin
 
@@ -60,12 +67,14 @@ class FakeOpener:
     def __init__(self, handler: Callable[[urllib.request.Request, float], FakeResponse]) -> None:
         self._handler = handler
         self.closed = False
+        self.close_count = 0
 
     def open(self, request: urllib.request.Request, timeout: float = 0.0) -> FakeResponse:
         return self._handler(request, timeout)
 
     def close(self) -> None:
         self.closed = True
+        self.close_count += 1
 
 
 def make_payload(codes: list[str] | tuple[str, ...] = (), *, strategy: str = "auction_long") -> dict:
@@ -497,3 +506,100 @@ def test_default_urllib_opener_decodes_gzip_and_handles_404_without_proxy(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_close() -> None:
+    old_requests: list[tuple[str, str]] = []
+    new_requests: list[tuple[str, str]] = []
+    barrier = threading.Barrier(2)
+
+    def make_handler(
+        recorded: list[tuple[str, str]],
+        codes: list[str],
+        *,
+        sync_first: bool = False,
+    ) -> Callable[[urllib.request.Request, float], FakeResponse]:
+        first_call = True
+
+        def send(request: urllib.request.Request, _timeout: float) -> FakeResponse:
+            nonlocal first_call
+            if sync_first and first_call:
+                first_call = False
+                barrier.wait(timeout=5)
+            parsed = urlsplit(request.full_url)
+            token = parse_qs(parsed.query).get("key", [""])[0]
+            recorded.append((f"{parsed.scheme}://{parsed.netloc}{parsed.path}", token))
+            return FakeResponse(200, json_body=make_payload(codes, strategy="auction_long"))
+
+        return send
+
+    old_opener = FakeOpener(make_handler(old_requests, ["000001"], sync_first=True))
+    new_opener = FakeOpener(make_handler(new_requests, ["000002"], sync_first=True))
+    old_config: dict[str, ConfigValue] = {"endpoint": "https://old.example.invalid/v1/", "token": "old-token"}
+    new_config: dict[str, ConfigValue] = {"endpoint": "https://new.example.invalid/v2/", "token": "new-token"}
+
+    window_clock = FakeClock(START)
+    old_plugin = Plugin(old_config, PluginContext(clock=window_clock), opener=old_opener)
+    new_plugin = Plugin(new_config, PluginContext(clock=window_clock), opener=new_opener)
+    old_config["token"] = "mutated-old"
+    new_config["endpoint"] = "https://mutated.example.invalid/"
+
+    old_plugin.start()
+    new_plugin.start()
+    old_cap = old_plugin.capability(SOURCES_CAPABILITY_ID)
+    new_cap = new_plugin.capability(SOURCES_CAPABILITY_ID)
+    assert isinstance(old_cap, SourcesCapability)
+    assert isinstance(new_cap, SourcesCapability)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        old_future = executor.submit(old_cap.read, "auction_long", START.date(), END + timedelta(minutes=5))
+        new_future = executor.submit(new_cap.read, "auction_long", START.date(), END + timedelta(minutes=5))
+        old_obs: SourceObservation = old_future.result(timeout=5)
+        new_obs: SourceObservation = new_future.result(timeout=5)
+
+    assert old_obs.status == "pending"
+    assert [(s.market, s.code, s.name) for s in old_obs.members] == [("SZ", "000001", "样本01")]
+    assert new_obs.status == "pending"
+    assert [(s.market, s.code, s.name) for s in new_obs.members] == [("SZ", "000002", "样本02")]
+    assert old_requests == [("https://old.example.invalid/v1/pools", "old-token")]
+    assert new_requests == [("https://new.example.invalid/v2/pools", "new-token")]
+
+    stop_signal = Event()
+    stop_signal.set()
+    stopped = old_cap.read("auction_long", START.date(), END + timedelta(minutes=5), stop=stop_signal)
+    assert stopped.status == "failed"
+    assert stopped.problem is not None and stopped.problem.code == "read_failed"
+    assert len(old_requests) == 1
+
+    old_plugin.close()
+    old_plugin.close()
+    assert old_opener.close_count == 1
+    assert old_plugin.capability(SOURCES_CAPABILITY_ID) is None
+    assert new_opener.close_count == 0
+    assert new_plugin.capability(SOURCES_CAPABILITY_ID) is new_cap
+
+    window_clock.at = START + timedelta(seconds=10)
+    second_new = new_cap.read(
+        "auction_long",
+        START.date(),
+        END + timedelta(minutes=5),
+        observed=(ObservedMember(Security("SZ", "000003"), START),),
+    )
+    assert second_new.status == "complete"
+    assert second_new.members == (Security("SZ", "000002", "样本02"),)
+    assert second_new.replace is False
+
+    window_clock.at = END
+    final_new = new_cap.read("auction_long", START.date(), END + timedelta(minutes=5))
+    assert final_new.status == "complete"
+    assert final_new.replace is True
+    assert new_requests == [
+        ("https://new.example.invalid/v2/pools", "new-token"),
+        ("https://new.example.invalid/v2/pools", "new-token"),
+        ("https://new.example.invalid/v2/pools", "new-token"),
+    ]
+
+    new_plugin.close()
+    new_plugin.close()
+    assert new_opener.close_count == 1
+    assert new_plugin.capability(SOURCES_CAPABILITY_ID) is None
