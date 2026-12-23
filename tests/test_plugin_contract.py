@@ -13,8 +13,10 @@ from app.plugin_api import (
     PluginContext,
     SystemClock,
     check_plugin,
+    load_plugin_descriptor,
     normalize_config,
 )
+from app.plugin_api.loading import cleanup_plugin_modules
 from app.plugin_api.sources import (
     SOURCES_API_VERSION,
     SOURCES_CAPABILITY_ID,
@@ -54,6 +56,8 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
     )
     assert ok, message
     assert "niulai" in message
+    assert "框架 v2" in message
+    assert "sources:v1" in message
     assert "未调用 start()" in message
 
     bad_config = tmp_path / "bad.json"
@@ -75,12 +79,28 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
 def test_plugin_metadata_and_config_validation() -> None:
     from niulai import Plugin
 
-    assert Plugin.plugin_id == "niulai"
-    assert Plugin.name == "Niulai 选股来源"
-    assert Plugin.version == "1.0.0"
-    assert Plugin.framework_version == FRAMEWORK_VERSION
-    assert Plugin.capabilities == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
-    assert Plugin.dependencies == ()
+    descriptor = load_plugin_descriptor(
+        PLUGIN_DIR,
+        capability_versions={SOURCES_CAPABILITY_ID: SOURCES_API_VERSION},
+    )
+    try:
+        manifest = descriptor.manifest
+        loaded_plugin = descriptor.plugin_class
+        assert manifest.plugin_id == "niulai"
+        assert manifest.name == "Niulai 选股来源"
+        assert manifest.version == "1.0.0"
+        assert manifest.framework_version == FRAMEWORK_VERSION == 2
+        assert manifest.requires_python == ">=3.14"
+        assert dict(manifest.capabilities) == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
+        assert manifest.dependencies == ()
+
+        for legacy_attr in ("plugin_id", "name", "version", "framework_version", "capabilities", "dependencies"):
+            assert not hasattr(loaded_plugin, legacy_attr)
+            assert not hasattr(Plugin, legacy_attr)
+    finally:
+        prefix = descriptor.plugin_class.__module__.split(".")[0]
+        if prefix.startswith("_plugin_"):
+            cleanup_plugin_modules(prefix)
 
     fields = {field.key: field for field in Plugin.config_fields()}
     assert set(fields) == {"endpoint", "token"}

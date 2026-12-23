@@ -1,29 +1,45 @@
 # tradedag-niulai（1.0.0 选股来源插件）
 
-`niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源插件。它提供策略目录，每次读取返回一次 Niulai 候选观测结果。需要 Python 3.14+ 以及支持通用插件框架 v1 和 `app.plugin_api.sources` v1 的 TradeDAG 工作台。
+`niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源插件。它通过静态清单 `plugin.toml` 声明身份与能力，提供策略目录并在每次读取时返回一次 Niulai 候选观测结果。
 
-## 安装与更新
+兼容版本：
 
-1. 停止工作台，将本仓库完整目录放入 `<工作台>/plugins/niulai/`。
-2. 更新时先把旧目录移出 `plugins/` 留作备份，再放入新目录。
-3. 在工作台根目录运行离线契约检查：
+- Python：`>=3.14`
+- TradeDAG 通用插件框架：`v2`（`framework_version = 2`）
+- 选股来源能力接口：`app.plugin_api.sources` `v1`（`sources = 1`）
 
-   ```powershell
-   .\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
-   ```
+插件仅依赖 Python 标准库（`dependencies = []`），无需额外安装第三方依赖。
 
-   ```bash
-   ./.venv/bin/python -m app.plugin_api check plugins/niulai
-   ```
+## 安装与检查
 
-   工作台直接加载插件源码。插件只用 Python 标准库，无需另装依赖。声明检查不会调用 `start()`，也不会发起网络请求。
+将本仓库完整目录放入 `<工作台>/plugins/niulai/`，或在 TradeDAG 工作台的 **设置 → 插件与终端** 中按本地目录方式安装并选用（目录名须与 `plugin.toml` 中的 `plugin_id = "niulai"` 一致）。
 
-## 配置与启用
+在工作台根目录可运行离线契约检查（不会调用 `start()`，也不会发起网络请求）：
 
-1. 在工作台的插件设置中为"选股来源"能力选用 `niulai`，填写以下字段并保存：
-   - **接口地址（`endpoint`）**：选股接口根地址，由部署环境提供，须使用 `http` 或 `https` 协议。
-   - **访问凭据（`token`）**：选股接口访问 token；类型为 `secret`，保存后仅显示已设置状态，不回显内容。
-2. 重启工作台，使插件选择与配置生效。后续修改配置或更新插件同样需要重启。
+```powershell
+.\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
+.\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai --config C:\本机配置\niulai.json
+```
+
+```bash
+./.venv/bin/python -m app.plugin_api check plugins/niulai
+./.venv/bin/python -m app.plugin_api check plugins/niulai --config /path/to/niulai.json
+```
+
+## 配置与热重载
+
+在工作台的 **设置 → 插件与终端** 中为“选股来源”能力选用 `niulai`，填写以下字段并保存：
+
+- **接口地址（`endpoint`）**：必填，默认 `https://www.gushi.in/quant_api/v1/`。须使用 `http` 或 `https` 协议，不包含用户名、密码、查询参数或片段，也不包含控制字符。
+- **访问凭据（`token`）**：必填，无默认值，类型为 `secret`。不得为空、包含首尾空白或控制字符。
+
+配置保存、能力选用或插件版本更新由框架 v2 工作台通过热重载应用，无需手动重启工作台。正在进行的旧轮次继续使用旧实例与原配置，新发起的读取与轮次使用新实例与新配置；旧实例在排空结束后通过 `close()` 释放资源。地址或凭据校验失败时，仅返回脱敏提示，不回显凭据内容或接口地址中的敏感信息。
+
+`secret` 凭据遵循以下生命周期规则：
+
+- **留空保留**：编辑并保存配置时，若 `token` 留空或未提交，工作台保留原已保存的凭据值。
+- **清空撤销**：执行显式清空凭据操作后，原值立即撤销且优先于配置回退与旧轮次复用，禁止后续调用继续使用原值；缺少必需凭据的已选插件进入待配置状态。
+- **补全恢复**：重新填写有效 `token` 并保存后，插件自动恢复可用状态。
 
 ## 使用须知
 
@@ -31,7 +47,8 @@
 - `auction_long` 与 `auction_alpha` 按北京时间分批发布。自 `09:27` 起至 `09:30` 前，至少要在两个不同的观测时刻发现新证券才返回 `complete`。重复读取或仅改名不增加批数。自 `09:30` 起按完整发布处理。
 - 候选通过 `SourceObservation.members` 中的 `Security.name` 携带证券名称，需使用支持该字段的工作台。同一响应内按市场和代码去重，保留去除首尾空白后的最后一个非空名称；名称均为空白时返回 `None`。
 - 响应仅接受沪深普通 A 股代码并核对 `trading_date`，支持 `gzip` 压缩；网络错误、HTTP 异常或格式不符均返回脱敏后的 `failed` 观测，不会在错误或日志中输出 token。
-- 工作台共享正在进行的读取，合并观测批次、去重并保存快照。插件不访问数据库。
+- 读取前检查协作停止信号 `stop.is_set()`，已停止时直接返回脱敏后的 `failed` 观测且不发起网络请求。
+- 工作台共享正在进行的读取，合并观测批次、去重并保存快照；选股快照按插件版本与配置区分，避免新版本沿用旧版发布判断。插件不访问数据库。
 
 ## 开发检查
 
