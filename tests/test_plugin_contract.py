@@ -87,7 +87,7 @@ def test_plugin_metadata_and_config_validation() -> None:
         loaded_plugin = descriptor.plugin_class
         assert manifest.plugin_id == "niulai"
         assert manifest.name == "Niulai 选股来源"
-        assert manifest.version == "1.0.0"
+        assert manifest.version == "1.1.0"
         assert manifest.framework_version == FRAMEWORK_VERSION == 2
         assert manifest.requires_python == ">=3.14"
         assert dict(manifest.capabilities) == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
