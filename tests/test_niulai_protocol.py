@@ -174,37 +174,51 @@ def test_duplicate_rows_keep_latest_nonblank_name_per_security() -> None:
         plugin.close()
 
 
-def test_404_no_data_returns_pending_and_complete_empty_list_is_distinct() -> None:
+def test_404_no_data_and_empty_200_return_pending_until_non_empty() -> None:
     clock = FakeClock(END)
     gzipped_no_data = gzip.compress(json.dumps({"ok": False, "error": {"code": "no_data"}}).encode("utf-8"))
     responses = [
         FakeResponse(404, headers={"Content-Encoding": "gzip"}, content=gzipped_no_data),
         FakeResponse(200, json_body=make_payload(())),
+        FakeResponse(200, json_body=make_payload(["000001"])),
     ]
     plugin, cap = open_capability(clock, lambda *_: responses.pop(0))
     try:
         deadline = END + timedelta(minutes=1)
-        pending = cap.read("auction_long", START.date(), deadline)
-        assert pending.status == "pending"
-        assert pending.members == ()
-        assert pending.received_at == END
-        assert pending.next_check_at == END + timedelta(seconds=10)
-        assert pending.problem is None
-        assert pending.replace is False
+        pending_404 = cap.read("auction_long", START.date(), deadline)
+        assert pending_404.status == "pending"
+        assert pending_404.members == ()
+        assert pending_404.received_at == END
+        assert pending_404.next_check_at == END + timedelta(seconds=10)
+        assert pending_404.problem is None
+        assert pending_404.cutoff is None
+        assert pending_404.replace is False
 
-        assert pending.next_check_at is not None
-        clock.at = pending.next_check_at
+        assert pending_404.next_check_at is not None
+        clock.at = pending_404.next_check_at
+        pending_empty = cap.read("auction_long", START.date(), deadline)
+        assert pending_empty.status == "pending"
+        assert pending_empty.members == ()
+        assert pending_empty.received_at == END + timedelta(seconds=10)
+        assert pending_empty.next_check_at == END + timedelta(seconds=20)
+        assert pending_empty.problem is None
+        assert pending_empty.cutoff is None
+        assert pending_empty.replace is False
+
+        assert pending_empty.next_check_at is not None
+        clock.at = pending_empty.next_check_at
         complete = cap.read("auction_long", START.date(), deadline)
         assert complete.status == "complete"
-        assert complete.members == ()
-        assert complete.received_at == END + timedelta(seconds=10)
+        assert complete.members == (STOCK,)
+        assert complete.received_at == END + timedelta(seconds=20)
+        assert complete.cutoff is None
         assert complete.replace is True
     finally:
         plugin.close()
 
 
-@pytest.mark.parametrize("strategy_id", ["auction_long", "auction_alpha"])
-def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(strategy_id: str) -> None:
+def test_auction_alpha_batched_window_0927_to_0930_requires_two_distinct_observation_batches() -> None:
+    strategy_id = "auction_alpha"
     clock = FakeClock(START)
     responses = [
         make_payload(["000001"], strategy=strategy_id),
@@ -212,6 +226,7 @@ def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(s
         make_payload([], strategy=strategy_id),
         make_payload(["000001", "000002"], strategy=strategy_id),
         make_payload([], strategy=strategy_id),
+        make_payload(["000001"], strategy=strategy_id),
     ]
     responses[1]["data"]["stock_list"][0]["stock_name"] = "新名称"
     calls: list[datetime] = []
@@ -251,6 +266,7 @@ def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(s
         empty_mid = cap.read(strategy_id, START.date(), day_end, observed=observed)
         assert empty_mid.status == "pending"
         assert empty_mid.members == ()
+        assert empty_mid.cutoff == END
         assert empty_mid.replace is False
 
         clock.at = START + timedelta(seconds=30)
@@ -262,24 +278,41 @@ def test_batched_window_0927_to_0930_requires_two_distinct_observation_batches(s
         assert batch2.replace is False
 
         clock.at = END
+        after_empty = cap.read(strategy_id, START.date(), day_end, observed=observed)
+        assert after_empty.status == "pending"
+        assert after_empty.members == ()
+        assert after_empty.cutoff is None
+        assert after_empty.replace is False
+
+        clock.at = END + timedelta(seconds=10)
         after = cap.read(strategy_id, START.date(), day_end, observed=observed)
         assert after.status == "complete"
-        assert after.members == ()
+        assert after.members == (STOCK,)
         assert after.cutoff is None
         assert after.replace is True
-        assert len(calls) == 5
+        assert len(calls) == 6
     finally:
         plugin.close()
 
 
-def test_non_batched_strategy_completes_immediately_during_morning_window() -> None:
+@pytest.mark.parametrize("strategy_id", ["auction_long", "morning_star", "gold_230", "half_past_ten"])
+def test_non_batched_strategy_waits_for_non_empty_and_completes_in_one_shot(strategy_id: str) -> None:
     clock = FakeClock(START)
-    plugin, cap = open_capability(
-        clock,
-        lambda *_: FakeResponse(200, json_body=make_payload(["000001"], strategy="morning_star")),
-    )
+    responses = [
+        FakeResponse(200, json_body=make_payload([], strategy=strategy_id)),
+        FakeResponse(200, json_body=make_payload(["000001"], strategy=strategy_id)),
+    ]
+    plugin, cap = open_capability(clock, lambda *_: responses.pop(0))
     try:
-        obs = cap.read("morning_star", START.date(), END + timedelta(minutes=5))
+        pending = cap.read(strategy_id, START.date(), END + timedelta(minutes=5))
+        assert pending.status == "pending"
+        assert pending.members == ()
+        assert pending.next_check_at == START + timedelta(seconds=10)
+        assert pending.cutoff is None
+        assert pending.replace is False
+
+        clock.at = START + timedelta(seconds=10)
+        obs = cap.read(strategy_id, START.date(), END + timedelta(minutes=5))
         assert obs.status == "complete"
         assert obs.members == (STOCK,)
         assert obs.cutoff is None
@@ -338,7 +371,7 @@ def test_invalid_payloads_return_failed_with_invalid_problem(
     clock = FakeClock(START)
     plugin, cap = open_capability(clock, lambda *_: response_factory())
     try:
-        obs = cap.read("auction_long", START.date(), END)
+        obs = cap.read("auction_alpha", START.date(), END)
         assert obs.status == "failed"
         assert obs.problem is not None and obs.problem.code == "invalid"
         assert obs.next_check_at == START + timedelta(seconds=10)
@@ -401,16 +434,16 @@ def test_timeout_budget_clamps_to_remaining_deadline_and_rejects_expired_before_
 
     def send(_request: urllib.request.Request, timeout: float) -> FakeResponse:
         timeouts.append(timeout)
-        return FakeResponse(200, json_body=make_payload(["000001"]))
+        return FakeResponse(200, json_body=make_payload(["000001"], strategy="auction_alpha"))
 
     plugin, cap = open_capability(clock, send)
     try:
-        obs = cap.read("auction_long", START.date(), END + timedelta(minutes=5))
+        obs = cap.read("auction_alpha", START.date(), END + timedelta(minutes=5))
         assert obs.status == "pending"
         assert timeouts == [pytest.approx(1.5)]
 
         clock.at = END
-        expired = cap.read("auction_long", START.date(), END)
+        expired = cap.read("auction_alpha", START.date(), END)
         assert expired.status == "failed"
         assert expired.problem is not None and expired.problem.code == "timeout"
         assert len(timeouts) == 1
@@ -529,7 +562,7 @@ def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_clo
             parsed = urlsplit(request.full_url)
             token = parse_qs(parsed.query).get("key", [""])[0]
             recorded.append((f"{parsed.scheme}://{parsed.netloc}{parsed.path}", token))
-            return FakeResponse(200, json_body=make_payload(codes, strategy="auction_long"))
+            return FakeResponse(200, json_body=make_payload(codes, strategy="auction_alpha"))
 
         return send
 
@@ -552,8 +585,8 @@ def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_clo
     assert isinstance(new_cap, SourcesCapability)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        old_future = executor.submit(old_cap.read, "auction_long", START.date(), END + timedelta(minutes=5))
-        new_future = executor.submit(new_cap.read, "auction_long", START.date(), END + timedelta(minutes=5))
+        old_future = executor.submit(old_cap.read, "auction_alpha", START.date(), END + timedelta(minutes=5))
+        new_future = executor.submit(new_cap.read, "auction_alpha", START.date(), END + timedelta(minutes=5))
         old_obs: SourceObservation = old_future.result(timeout=5)
         new_obs: SourceObservation = new_future.result(timeout=5)
 
@@ -566,7 +599,7 @@ def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_clo
 
     stop_signal = Event()
     stop_signal.set()
-    stopped = old_cap.read("auction_long", START.date(), END + timedelta(minutes=5), stop=stop_signal)
+    stopped = old_cap.read("auction_alpha", START.date(), END + timedelta(minutes=5), stop=stop_signal)
     assert stopped.status == "failed"
     assert stopped.problem is not None and stopped.problem.code == "read_failed"
     assert len(old_requests) == 1
@@ -580,7 +613,7 @@ def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_clo
 
     window_clock.at = START + timedelta(seconds=10)
     second_new = new_cap.read(
-        "auction_long",
+        "auction_alpha",
         START.date(),
         END + timedelta(minutes=5),
         observed=(ObservedMember(Security("SZ", "000003"), START),),
@@ -590,7 +623,7 @@ def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_clo
     assert second_new.replace is False
 
     window_clock.at = END
-    final_new = new_cap.read("auction_long", START.date(), END + timedelta(minutes=5))
+    final_new = new_cap.read("auction_alpha", START.date(), END + timedelta(minutes=5))
     assert final_new.status == "complete"
     assert final_new.replace is True
     assert new_requests == [

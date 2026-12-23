@@ -41,7 +41,7 @@ STRATEGIES: tuple[SourceStrategy, ...] = (
 )
 
 _STRATEGY_IDS = frozenset(strategy.strategy_id for strategy in STRATEGIES)
-BATCHED_STRATEGIES = frozenset({"auction_alpha", "auction_long"})
+BATCHED_STRATEGIES = frozenset({"auction_alpha"})
 POLL_SECONDS = 10
 READ_SECONDS = 5
 
@@ -71,14 +71,14 @@ class NiulaiSourcesCapability(SourcesCapability):
         stop: StopSignal | None = None,
     ) -> SourceObservation:
         """
-        向选股接口读取一次指定策略与交易日的候选观测，并按分批发布窗口规则判断完整性。
+        向选股接口读取一次指定策略与交易日的候选观测，并按发布规则判断完整性。
 
         :param strategy_id: 外部策略标识。
         :param trading_date: 本次交易日（北京时间自然日）。
         :param deadline: 宿主允许本次读取的最晚截止时刻。
-        :param observed: 宿主已累计的先前观测成员，用于 09:27-09:30 分批策略统计来源观测批次。
+        :param observed: 宿主已累计的先前观测成员，用于 `auction_alpha` 在 09:27-09:30 分批发布窗口内统计来源观测批次。
         :param stop: 可选协作停止信号。
-        :return: 明确区分 complete、pending 与 failed 的单次观测结果。
+        :return: 明确区分 complete、pending 与 failed 的单次观测结果；响应为空列表或 404 no_data 时返回 pending。
         :raises Rejected: 策略标识未知或凭据未配置时抛出终止拒绝。
         """
         if strategy_id not in _STRATEGY_IDS:
@@ -215,6 +215,15 @@ class NiulaiSourcesCapability(SourcesCapability):
             response.close()
         now = self._clock.now()
         ordered = tuple(securities[key] for key in sorted(securities))
+        if not ordered:
+            return SourceObservation(
+                "pending",
+                members=(),
+                received_at=now,
+                next_check_at=now + timedelta(seconds=POLL_SECONDS),
+                cutoff=cutoff,
+                replace=False,
+            )
         if publishing:
             seen = {member.security: member.first_seen_at for member in observed}
             for security in ordered:
