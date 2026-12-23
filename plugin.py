@@ -5,7 +5,7 @@ import json
 import zlib
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from app.plugin_api import (
     Clock,
@@ -260,9 +260,11 @@ class NiulaiPlugin(Plugin):
         config: dict[str, ConfigValue],
         context: PluginContext,
         *,
+        endpoint: str = DEFAULT_ENDPOINT,
         opener: Any = None,
     ) -> None:
         super().__init__(config, context)
+        self._endpoint = endpoint
         self._injected_opener = opener
         self._opener: Any = None
         self._capability: NiulaiSourcesCapability | None = None
@@ -270,19 +272,11 @@ class NiulaiPlugin(Plugin):
     @classmethod
     def config_fields(cls) -> tuple[ConfigField, ...]:
         """
-        声明选股接口地址与访问凭据字段。
+        声明访问凭据字段；接口地址由插件内置。
 
         :return: 有序配置字段元组。
         """
         return (
-            ConfigField(
-                "endpoint",
-                "接口地址",
-                "text",
-                "选股接口根地址，须使用 http 或 https 协议",
-                required=True,
-                default=DEFAULT_ENDPOINT,
-            ),
             ConfigField(
                 "token",
                 "访问凭据",
@@ -296,35 +290,20 @@ class NiulaiPlugin(Plugin):
     @classmethod
     def validate_config(cls, config: dict[str, ConfigValue]) -> dict[str, ConfigValue]:
         """
-        校验并归一化接口地址与访问凭据，不发起网络请求，也不回显任何配置值。
+        校验访问凭据，不发起网络请求，也不回显任何配置值。
 
         :param config: 已通过宿主基础类型检查的配置字典。
         :return: 归一化后的配置字典。
-        :raises PluginConfigError: 接口地址格式无效或访问凭据为空时抛出。
+        :raises PluginConfigError: 访问凭据缺失或格式无效时抛出。
         """
-        if config.keys() != {"endpoint", "token"}:
-            raise PluginConfigError("请填写有效的接口地址和访问凭据")
-        raw_endpoint = config["endpoint"]
+        if config.keys() != {"token"}:
+            raise PluginConfigError("请填写有效的访问凭据")
         raw_token = config["token"]
-        if not isinstance(raw_endpoint, str) or not isinstance(raw_token, str):
-            raise PluginConfigError("请填写有效的接口地址和访问凭据")
-        if any(ord(ch) < 32 for ch in raw_endpoint) or any(ord(ch) < 32 for ch in raw_token):
-            raise PluginConfigError("请填写有效的接口地址和访问凭据")
-        endpoint = raw_endpoint.strip()
-        parsed = urlsplit(endpoint)
-        if (
-            not endpoint
-            or parsed.scheme not in ("http", "https")
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise PluginConfigError("请填写有效的 http 或 https 接口地址")
+        if not isinstance(raw_token, str) or any(ord(ch) < 32 for ch in raw_token):
+            raise PluginConfigError("请填写有效的访问凭据")
         if not raw_token.strip() or raw_token != raw_token.strip():
             raise PluginConfigError("请填写有效的访问凭据")
-        return {"endpoint": endpoint, "token": raw_token}
+        return {"token": raw_token}
 
     def start(self) -> None:
         """
@@ -341,7 +320,7 @@ class NiulaiPlugin(Plugin):
         self._opener = opener
         self._capability = NiulaiSourcesCapability(
             self.context.clock,
-            endpoint=str(self.config["endpoint"]),
+            endpoint=self._endpoint,
             token=str(self.config["token"]),
             opener=opener,
         )

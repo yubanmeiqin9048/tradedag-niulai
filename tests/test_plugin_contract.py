@@ -63,7 +63,7 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
     bad_config = tmp_path / "bad.json"
     secret_marker = "secret-must-not-appear-in-diagnostic"
     bad_config.write_text(
-        json.dumps({"endpoint": "ftp://invalid.example/", "token": secret_marker}),
+        json.dumps({"token": f" {secret_marker} "}),
         encoding="utf-8",
     )
     ok_bad, bad_message = check_plugin(
@@ -73,7 +73,6 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
     )
     assert not ok_bad
     assert secret_marker not in bad_message
-    assert "ftp://invalid.example/" not in bad_message
 
 
 def test_plugin_metadata_and_config_validation() -> None:
@@ -103,45 +102,26 @@ def test_plugin_metadata_and_config_validation() -> None:
             cleanup_plugin_modules(prefix)
 
     fields = {field.key: field for field in Plugin.config_fields()}
-    assert set(fields) == {"endpoint", "token"}
-    assert fields["endpoint"].kind == "text"
-    assert fields["endpoint"].default == "https://www.gushi.in/quant_api/v1/"
+    assert set(fields) == {"token"}
     assert fields["token"].kind == "secret"
     assert fields["token"].required is True
     assert fields["token"].default is None
 
     normalized_default = normalize_config(Plugin, {"token": "demo-token"})
-    assert normalized_default == {
-        "endpoint": "https://www.gushi.in/quant_api/v1/",
-        "token": "demo-token",
-    }
-
-    normalized_custom = normalize_config(
-        Plugin,
-        {"endpoint": "  https://api.example.invalid/v1/  ", "token": "demo-token"},
-    )
-    assert normalized_custom == {
-        "endpoint": "https://api.example.invalid/v1/",
-        "token": "demo-token",
-    }
+    assert normalized_default == {"token": "demo-token"}
 
     secret_marker = "token-secret-should-not-echo"
     for bad in (
-        {"endpoint": "https://www.gushi.in/quant_api/v1/"},
-        {"endpoint": "https://www.gushi.in/quant_api/v1/", "token": "   "},
-        {"endpoint": "https://www.gushi.in/quant_api/v1/", "token": f" {secret_marker} "},
-        {"endpoint": "https://www.gushi.in/quant_api/v1/", "token": f"{secret_marker}\n"},
-        {"endpoint": "ftp://www.gushi.in/quant_api/v1/", "token": secret_marker},
-        {"endpoint": "https:///no-host", "token": secret_marker},
-        {"endpoint": "https://user:pass@www.gushi.in/quant_api/v1/", "token": secret_marker},
-        {"endpoint": "https://www.gushi.in/quant_api/v1/?key=leak", "token": secret_marker},
-        {"endpoint": "https://www.gushi.in/quant_api/v1/#frag", "token": secret_marker},
-        {"endpoint": "https://www.gushi.in/quant_api/v1/\n", "token": secret_marker},
+        {},
+        {"token": "   "},
+        {"token": f" {secret_marker} "},
+        {"token": f"{secret_marker}\n"},
+        {"endpoint": "https://api.example.invalid/v1/", "token": secret_marker},
     ):
         with pytest.raises(PluginConfigError) as exc:
             normalize_config(Plugin, bad)
         assert secret_marker not in str(exc.value)
-        assert "user:pass" not in str(exc.value)
+        assert "api.example.invalid" not in str(exc.value)
 
 
 def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_httpx2() -> None:
@@ -152,7 +132,7 @@ def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_h
         "from app.plugin_api import PluginContext, SystemClock\n"
         "from app.plugin_api.sources import SOURCES_CAPABILITY_ID, SourcesCapability\n"
         "from niulai import Plugin\n"
-        "plugin = Plugin({'endpoint': 'https://www.gushi.in/quant_api/v1/', 'token': 'tok'}, "
+        "plugin = Plugin({'token': 'tok'}, "
         "PluginContext(clock=SystemClock()))\n"
         "before_urllib = 'urllib.request' in sys.modules\n"
         "before_ssl = 'ssl' in sys.modules\n"
@@ -200,7 +180,7 @@ def test_close_closes_injected_opener_idempotently() -> None:
 
     opener = Mock()
     plugin = Plugin(
-        {"endpoint": "https://www.gushi.in/quant_api/v1/", "token": "tok"},
+        {"token": "tok"},
         PluginContext(clock=SystemClock()),
         opener=opener,
     )

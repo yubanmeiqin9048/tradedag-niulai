@@ -95,12 +95,12 @@ def open_capability(
     handler: Callable[[urllib.request.Request, float], FakeResponse],
     *,
     token: str = "private-token",
-    endpoint: str = "https://www.gushi.in/quant_api/v1/",
+    endpoint: str | None = None,
 ) -> tuple[Plugin, SourcesCapability]:
-    plugin = Plugin(
-        {"endpoint": endpoint, "token": token},
-        PluginContext(clock=clock),
-        opener=FakeOpener(handler),
+    plugin = (
+        Plugin({"token": token}, PluginContext(clock=clock), opener=FakeOpener(handler))
+        if endpoint is None
+        else Plugin({"token": token}, PluginContext(clock=clock), endpoint=endpoint, opener=FakeOpener(handler))
     )
     plugin.start()
     cap = plugin.capability(SOURCES_CAPABILITY_ID)
@@ -514,8 +514,9 @@ def test_default_urllib_opener_decodes_gzip_and_handles_404_without_proxy(
     clock = FakeClock(END)
     port = server.server_address[1]
     plugin = Plugin(
-        {"endpoint": f"http://127.0.0.1:{port}/quant_api/v1/", "token": "loopback-secret"},
+        {"token": "loopback-secret"},
         PluginContext(clock=clock),
+        endpoint=f"http://127.0.0.1:{port}/quant_api/v1/",
     )
     plugin.start()
     cap = plugin.capability(SOURCES_CAPABILITY_ID)
@@ -568,14 +569,24 @@ def test_concurrent_and_sequential_instances_isolate_config_batches_stop_and_clo
 
     old_opener = FakeOpener(make_handler(old_requests, ["000001"], sync_first=True))
     new_opener = FakeOpener(make_handler(new_requests, ["000002"], sync_first=True))
-    old_config: dict[str, ConfigValue] = {"endpoint": "https://old.example.invalid/v1/", "token": "old-token"}
-    new_config: dict[str, ConfigValue] = {"endpoint": "https://new.example.invalid/v2/", "token": "new-token"}
+    old_config: dict[str, ConfigValue] = {"token": "old-token"}
+    new_config: dict[str, ConfigValue] = {"token": "new-token"}
 
     window_clock = FakeClock(START)
-    old_plugin = Plugin(old_config, PluginContext(clock=window_clock), opener=old_opener)
-    new_plugin = Plugin(new_config, PluginContext(clock=window_clock), opener=new_opener)
+    old_plugin = Plugin(
+        old_config,
+        PluginContext(clock=window_clock),
+        endpoint="https://old.example.invalid/v1/",
+        opener=old_opener,
+    )
+    new_plugin = Plugin(
+        new_config,
+        PluginContext(clock=window_clock),
+        endpoint="https://new.example.invalid/v2/",
+        opener=new_opener,
+    )
     old_config["token"] = "mutated-old"
-    new_config["endpoint"] = "https://mutated.example.invalid/"
+    new_config["token"] = "mutated-new"
 
     old_plugin.start()
     new_plugin.start()
