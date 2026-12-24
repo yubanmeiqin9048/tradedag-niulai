@@ -250,7 +250,7 @@ class NiulaiPlugin(Plugin):
     """
     Niulai 插件容器（框架 v2 / 选股来源能力 v1，对接 Niulai 选股接口）。
 
-    静态元数据由同目录 `plugin.toml` 声明；构造阶段仅保存配置与上下文，
+    静态元数据由根目录 `pyproject.toml` 声明；构造阶段仅保存配置与上下文，
     不导入标准库网络模块或发起网络连接；`start()` 按需创建 `urllib.request.OpenerDirector`
     与能力对象；`close()` 幂等关闭。
     """

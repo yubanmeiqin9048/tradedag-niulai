@@ -1,17 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "tradedag-niulai"
 version = "1.1.0"
-description = "TradeDAG Niulai 选股来源源码插件"
+description = "TradeDAG Niulai 选股来源插件"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = []
 
+[project.urls]
+Repository = "https://github.com/yubanmeiqin9048/tradedag-niulai.git"
+
+[project.entry-points."tradedag.plugins"]
+niulai = "tradedag_niulai:Plugin"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.3", "ruff>=0.11", "ty>=0.0.1"]
 
+[tool.tradedag]
+plugin_id = "niulai"
+name = "Niulai 选股来源"
+framework_version = 2
+
+[tool.tradedag.capabilities]
+sources = 1
+
+[tool.setuptools]
+packages = ["tradedag_niulai"]
+include-package-data = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["..", "../..", "tests"]
+pythonpath = [".", "../..", "tests"]
 
 [tool.ruff]
 target-version = "py314"
@@ -21,9 +43,9 @@ line-length = 120
 extend-select = ["B", "W", "PERF", "UP", "I", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["niulai"]
+known-first-party = ["tradedag_niulai"]
 
 [tool.ty.environment]
 python = "../../.venv"
 root = ["."]
-extra-paths = ["..", "../..", "tests"]
+extra-paths = ["../..", "tests"]

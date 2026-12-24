@@ -20,7 +20,7 @@ from app.plugin_api.sources import (
     SourceStrategy,
 )
 
-from niulai import Plugin
+from tradedag_niulai import Plugin
 
 BJ = timezone(timedelta(hours=8))
 START = datetime(2026, 11, 20, 9, 27, tzinfo=BJ)

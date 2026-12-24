@@ -1,6 +1,6 @@
 # tradedag-niulai（1.1.0 选股来源插件）
 
-`niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源插件。它通过静态清单 `plugin.toml` 声明身份与能力，提供策略目录并在每次读取时返回一次 Niulai 候选观测结果。
+`niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源标准 Python 插件包（`tradedag-niulai`）。它通过根目录 `pyproject.toml`（`[project]`、`[project.entry-points."tradedag.plugins"]` 与 `[tool.tradedag]`）静态声明身份与能力，提供策略目录并在每次读取时返回一次 Niulai 候选观测结果。
 
 兼容版本：
 
@@ -12,16 +12,16 @@
 
 ## 安装与检查
 
-将本仓库完整目录放入 `<工作台>/plugins/niulai/`，或在 TradeDAG 工作台的 **设置 → 插件与终端** 中按本地目录方式安装并选用。本地安装允许自定义源码目录名，工作台按清单中的插件标识登记为 niulai。
-
-在工作台根目录可运行离线契约检查（不会调用 `start()`，也不会发起网络请求）：
+可在 TradeDAG 工作台的 **设置 → 插件与接入 → 安装插件** 中通过 Git 仓库、ZIP 或本地目录安装，或在工作台虚拟环境中直接执行标准 Python 包安装（开发调试使用 `-e` 可编辑链接）：
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install -e plugins\niulai
 .\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
 .\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai --config C:\本机配置\niulai.json
 ```
 
 ```bash
+./.venv/bin/python -m pip install -e plugins/niulai
 ./.venv/bin/python -m app.plugin_api check plugins/niulai
 ./.venv/bin/python -m app.plugin_api check plugins/niulai --config /path/to/niulai.json
 ```

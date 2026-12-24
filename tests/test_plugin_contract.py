@@ -31,8 +31,8 @@ def test_import_has_no_side_effects_and_defers_network_modules() -> None:
     code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
-        f"sys.path.insert(0, {str(PLUGIN_DIR.parent)!r})\n"
-        "import niulai\n"
+        f"sys.path.insert(0, {str(PLUGIN_DIR)!r})\n"
+        "import tradedag_niulai\n"
         "loaded = [name for name in ('httpx2', 'httpcore', 'ssl', 'urllib.request', 'http.client') "
         "if any(mod == name or mod.startswith(name + '.') for mod in sys.modules)]\n"
         "print(json.dumps(loaded))\n"
@@ -76,7 +76,7 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
 
 
 def test_plugin_metadata_and_config_validation() -> None:
-    from niulai import Plugin
+    from tradedag_niulai import Plugin
 
     descriptor = load_plugin_descriptor(
         PLUGIN_DIR,
@@ -128,10 +128,10 @@ def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_h
     code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
-        f"sys.path.insert(0, {str(PLUGIN_DIR.parent)!r})\n"
+        f"sys.path.insert(0, {str(PLUGIN_DIR)!r})\n"
         "from app.plugin_api import PluginContext, SystemClock\n"
         "from app.plugin_api.sources import SOURCES_CAPABILITY_ID, SourcesCapability\n"
-        "from niulai import Plugin\n"
+        "from tradedag_niulai import Plugin\n"
         "plugin = Plugin({'token': 'tok'}, "
         "PluginContext(clock=SystemClock()))\n"
         "before_urllib = 'urllib.request' in sys.modules\n"
@@ -176,7 +176,7 @@ def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_h
 
 
 def test_close_closes_injected_opener_idempotently() -> None:
-    from niulai import Plugin
+    from tradedag_niulai import Plugin
 
     opener = Mock()
     plugin = Plugin(
@@ -209,7 +209,7 @@ def test_source_modules_only_import_host_types_from_plugin_api_and_never_import_
     host_violations: list[str] = []
     httpx_imports: list[str] = []
     top_level_network: list[str] = []
-    for path in sorted(PLUGIN_DIR.glob("*.py")):
+    for path in sorted((PLUGIN_DIR / "tradedag_niulai").glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             modules: list[str] = []
