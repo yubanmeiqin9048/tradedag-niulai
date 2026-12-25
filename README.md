@@ -1,4 +1,4 @@
-# tradedag-niulai（1.1.0 选股来源插件）
+# tradedag-niulai（1.2.0 选股来源插件）
 
 `niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源标准 Python 插件包（`tradedag-niulai`）。它通过根目录 `pyproject.toml`（`[project]`、`[project.entry-points."tradedag.plugins"]` 与 `[tool.tradedag]`）静态声明身份与能力，提供策略目录并在每次读取时返回一次 Niulai 候选观测结果。
 
@@ -46,7 +46,7 @@
 - 仅 `auction_alpha` 按北京时间分批发布。自 `09:27` 起至 `09:30` 前，至少要在两个不同的观测时刻发现新证券才返回 `complete`；重复读取或仅改名不增加批数；自 `09:30` 起读取到非空名单即按完整发布处理。
 - 其余策略（`auction_long`、`morning_star`、`gold_230`、`half_past_ten`）均为单批发布，读取到非空名单即返回 `complete`。当接口返回 `404`（`no_data`）或 `200` 空列表时均返回 `pending` 等待下次轮询，避免在策略发布前过早锁定空快照。
 - 候选通过 `SourceObservation.members` 中的 `Security.name` 携带证券名称，需使用支持该字段的工作台。同一响应内按市场和代码去重，保留去除首尾空白后的最后一个非空名称；名称均为空白时返回 `None`。
-- 响应仅接受沪深普通 A 股代码并核对 `trading_date`，支持 `gzip` 压缩；网络错误、HTTP 异常或格式不符均返回脱敏后的 `failed` 观测，不会在错误或日志中输出 token。
+- 响应仅接受标的范围内的沪深普通 A 股与场内 ETF 二级市场交易代码（通过工作台公开接口校验，拒绝沪市末位非 `0` 的一级市场申赎/认购代码及其他范围外品种）并核对 `trading_date`，支持 `gzip` 压缩；网络错误、HTTP 异常或格式不符均返回脱敏后的 `failed` 观测，不会在错误或日志中输出 token。
 - 读取前检查协作停止信号 `stop.is_set()`，已停止时直接返回脱敏后的 `failed` 观测且不发起网络请求。
 - 工作台共享正在进行的读取，合并观测批次、去重并保存快照；选股快照按插件版本与配置区分，避免新版本沿用旧版发布判断。插件不访问数据库。
 
