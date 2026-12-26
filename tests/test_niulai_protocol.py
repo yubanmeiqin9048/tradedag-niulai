@@ -174,6 +174,88 @@ def test_duplicate_rows_keep_latest_nonblank_name_per_security() -> None:
         plugin.close()
 
 
+def test_accepts_in_scope_etfs_and_mixed_stock_etf_lists_in_single_batch() -> None:
+    payload = make_payload(
+        ["159915", "510300", "000001", "588000", "158000", "551000", "600000", "510300", "510300", "159915"],
+        strategy="auction_long",
+    )
+    rows = payload["data"]["stock_list"]
+    rows[7]["stock_name"] = " 沪深300ETF "
+    rows[8]["stock_name"] = "   "
+    rows[9]["stock_name"] = " 创业板ETF "
+    clock = FakeClock(END)
+    plugin, cap = open_capability(clock, lambda *_: FakeResponse(200, json_body=payload))
+    try:
+        obs = cap.read("auction_long", START.date(), END + timedelta(minutes=1))
+        assert obs.status == "complete"
+        assert obs.received_at == END
+        assert obs.cutoff is None
+        assert obs.replace is True
+        assert [(security.market, security.code, security.name) for security in obs.members] == [
+            ("SH", "510300", "沪深300ETF"),
+            ("SH", "551000", "样本00"),
+            ("SH", "588000", "样本00"),
+            ("SH", "600000", "样本00"),
+            ("SZ", "000001", "样本01"),
+            ("SZ", "158000", "样本00"),
+            ("SZ", "159915", "创业板ETF"),
+        ]
+    finally:
+        plugin.close()
+
+
+def test_auction_alpha_advances_batched_observation_for_mixed_stock_and_etf_candidates() -> None:
+    strategy_id = "auction_alpha"
+    clock = FakeClock(START)
+    batch1_payload = make_payload(["159915", "510300", "510300"], strategy=strategy_id)
+    repeat_payload = make_payload(["510300", "159915"], strategy=strategy_id)
+    repeat_payload["data"]["stock_list"][0]["stock_name"] = "沪深300ETF更新"
+    batch2_payload = make_payload(
+        ["510300", "551000", "588000", "158000", "159915", "000001"],
+        strategy=strategy_id,
+    )
+    responses = [batch1_payload, repeat_payload, batch2_payload]
+
+    plugin, cap = open_capability(clock, lambda *_: FakeResponse(200, json_body=responses.pop(0)))
+    try:
+        day_end = END + timedelta(hours=12)
+
+        batch1 = cap.read(strategy_id, START.date(), day_end)
+        assert batch1.status == "pending"
+        assert batch1.members == (Security("SH", "510300"), Security("SZ", "159915"))
+        assert batch1.cutoff == END
+        assert batch1.next_check_at == START + timedelta(seconds=10)
+        assert batch1.replace is False
+
+        observed = tuple(ObservedMember(member, START) for member in batch1.members)
+        clock.at = START + timedelta(seconds=10)
+        repeated = cap.read(strategy_id, START.date(), day_end, observed=observed)
+        assert repeated.status == "pending"
+        assert [(member.market, member.code, member.name) for member in repeated.members] == [
+            ("SH", "510300", "沪深300ETF更新"),
+            ("SZ", "159915", "样本15"),
+        ]
+        assert repeated.next_check_at == START + timedelta(seconds=20)
+        assert repeated.replace is False
+
+        clock.at = START + timedelta(seconds=20)
+        batch2 = cap.read(strategy_id, START.date(), day_end, observed=observed)
+        assert batch2.status == "complete"
+        assert batch2.members == (
+            Security("SH", "510300"),
+            Security("SH", "551000"),
+            Security("SH", "588000"),
+            Security("SZ", "000001"),
+            Security("SZ", "158000"),
+            Security("SZ", "159915"),
+        )
+        assert batch2.cutoff == END
+        assert batch2.next_check_at is None
+        assert batch2.replace is False
+    finally:
+        plugin.close()
+
+
 def test_404_no_data_and_empty_200_return_pending_until_non_empty() -> None:
     clock = FakeClock(END)
     gzipped_no_data = gzip.compress(json.dumps({"ok": False, "error": {"code": "no_data"}}).encode("utf-8"))
@@ -376,6 +458,40 @@ def test_invalid_payloads_return_failed_with_invalid_problem(
         assert obs.problem is not None and obs.problem.code == "invalid"
         assert obs.next_check_at == START + timedelta(seconds=10)
         assert obs.cutoff == END
+    finally:
+        plugin.close()
+
+
+@pytest.mark.parametrize(
+    "out_of_scope_code",
+    [
+        "510301",
+        "510302",
+        "510303",
+        "510304",
+        "160119",
+        "501000",
+        "508000",
+        "180101",
+        "920001",
+    ],
+)
+def test_out_of_scope_and_sh_primary_market_codes_return_sanitized_invalid_failure(
+    out_of_scope_code: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FakeClock(START)
+    secret = "out-of-scope-secret-token"
+    payload = make_payload(["510300", out_of_scope_code], strategy="auction_alpha")
+    plugin, cap = open_capability(clock, lambda *_: FakeResponse(200, json_body=payload), token=secret)
+    try:
+        obs = cap.read("auction_alpha", START.date(), END)
+        assert obs.status == "failed"
+        assert obs.problem is not None and obs.problem.code == "invalid"
+        assert obs.next_check_at == START + timedelta(seconds=10)
+        assert obs.cutoff == END
+        assert secret not in str(obs.problem) + caplog.text
+        assert out_of_scope_code not in str(obs.problem)
     finally:
         plugin.close()
 
