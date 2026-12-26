@@ -33,15 +33,22 @@ _BEIJING = timezone(timedelta(hours=8))
 DEFAULT_ENDPOINT = "https://www.gushi.in/quant_api/v1/"
 
 STRATEGIES: tuple[SourceStrategy, ...] = (
-    SourceStrategy("auction_long", "竞价多头策略"),
-    SourceStrategy("morning_star", "晨星量化"),
-    SourceStrategy("auction_alpha", "竞价阿尔法"),
-    SourceStrategy("gold_230", "黄金两点半"),
-    SourceStrategy("half_past_ten", "十点半"),
+    SourceStrategy("auction_long", "竞价多头策略", point_in_time=True),
+    SourceStrategy("morning_star", "晨星量化", point_in_time=True),
+    SourceStrategy("auction_alpha", "竞价阿尔法", point_in_time=True),
+    SourceStrategy("gold_230", "黄金两点半", point_in_time=True),
+    SourceStrategy("half_past_ten", "十点半", point_in_time=True),
 )
 
 _STRATEGY_IDS = frozenset(strategy.strategy_id for strategy in STRATEGIES)
 BATCHED_STRATEGIES = frozenset({"auction_alpha"})
+_RELEASE_TIMES: dict[str, time] = {
+    "auction_long": time(9, 25),
+    "morning_star": time(9, 25),
+    "auction_alpha": time(9, 30),
+    "half_past_ten": time(10, 30),
+    "gold_230": time(14, 30),
+}
 POLL_SECONDS = 10
 READ_SECONDS = 5
 
@@ -65,57 +72,99 @@ class NiulaiSourcesCapability(SourcesCapability):
         self,
         strategy_id: str,
         trading_date: date,
+        as_of: datetime,
         deadline: datetime,
         *,
         observed: tuple[ObservedMember, ...] = (),
         stop: StopSignal | None = None,
     ) -> SourceObservation:
         """
-        向选股接口读取一次指定策略与交易日的候选观测，并按发布规则判断完整性。
+        向选股接口读取一次指定策略、交易日与业务评估时点的候选观测，并按发布规则判断完整性。
 
         :param strategy_id: 外部策略标识。
         :param trading_date: 本次交易日（北京时间自然日）。
-        :param deadline: 宿主允许本次读取的最晚截止时刻。
-        :param observed: 宿主已累计的先前观测成员，用于 `auction_alpha` 在 09:27-09:30 分批发布窗口内统计来源观测批次。
+        :param as_of: 业务评估时点（带时区北京时间）；用于盘中发布时刻门控、窗口截止与下次检查时刻计算，与墙钟超时 `deadline` 解耦。
+        :param deadline: 宿主允许本次读取的最晚墙钟截止时刻。
+        :param observed: 宿主已累计的先前观测成员，用于 `auction_alpha` 在实时当日 09:27-09:30 分批发布窗口内统计来源观测批次。
         :param stop: 可选协作停止信号。
-        :return: 明确区分 complete、pending 与 failed 的单次观测结果；响应为空列表或 404 no_data 时返回 pending。
+        :return: 明确区分 complete、pending 与 failed 的单次观测结果。
         :raises Rejected: 策略标识未知或凭据未配置时抛出终止拒绝。
         """
         if strategy_id not in _STRATEGY_IDS:
             raise Rejected(Problem("invalid", "策略或交易日期无效。"))
         if not self._token:
             raise Rejected(Problem("read_failed", "来源凭据未配置。"))
-        started_at = self._clock.now()
+        wall_now = self._clock.now()
+        wall_today = wall_now.astimezone(_BEIJING).date()
+        as_of_bj = as_of.astimezone(_BEIJING)
+        historical = trading_date < wall_today
+        release_at = datetime.combine(trading_date, _RELEASE_TIMES[strategy_id], _BEIJING)
         window_start = datetime.combine(trading_date, time(9, 27), _BEIJING)
         window_end = datetime.combine(trading_date, time(9, 30), _BEIJING)
-        publishing = strategy_id in BATCHED_STRATEGIES and started_at < window_end
+        publishing = not historical and strategy_id in BATCHED_STRATEGIES and as_of_bj < window_end
         cutoff = window_end if publishing else None
-        effective_deadline = min(deadline, window_end) if publishing else deadline
+        effective_deadline = min(deadline, window_end) if publishing and wall_now < window_end else deadline
         if stop is not None and stop.is_set():
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "选股来源读取已停止。"),
-                next_check_at=started_at + timedelta(seconds=POLL_SECONDS),
+                next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
-        if publishing and started_at < window_start:
+        if publishing and as_of_bj < window_start:
             return SourceObservation("pending", next_check_at=window_start, cutoff=cutoff)
-        remaining = min(float(READ_SECONDS), (effective_deadline - started_at).total_seconds())
+        if not publishing and as_of_bj < release_at:
+            return SourceObservation("pending", next_check_at=release_at)
+        remaining = min(float(READ_SECONDS), (effective_deadline - wall_now).total_seconds())
         if remaining <= 0:
             return SourceObservation(
                 "failed",
                 problem=Problem("timeout", "数据读取已截止。"),
-                next_check_at=started_at + timedelta(seconds=POLL_SECONDS),
+                next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
-        return self._fetch_once(strategy_id, trading_date, remaining, publishing, cutoff, observed)
+        return self._fetch_once(
+            strategy_id,
+            trading_date,
+            as_of_bj,
+            remaining,
+            publishing,
+            historical,
+            cutoff,
+            observed,
+        )
+
+    def _empty_observation(
+        self,
+        as_of_bj: datetime,
+        historical: bool,
+        cutoff: datetime | None,
+    ) -> SourceObservation:
+        if historical:
+            return SourceObservation(
+                "complete",
+                members=(),
+                received_at=as_of_bj,
+                cutoff=None,
+                replace=True,
+            )
+        return SourceObservation(
+            "pending",
+            members=(),
+            received_at=as_of_bj,
+            next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
+            cutoff=cutoff,
+            replace=False,
+        )
 
     def _fetch_once(
         self,
         strategy_id: str,
         trading_date: date,
+        as_of_bj: datetime,
         timeout_seconds: float,
         publishing: bool,
+        historical: bool,
         cutoff: datetime | None,
         observed: tuple[ObservedMember, ...],
     ) -> SourceObservation:
@@ -135,7 +184,7 @@ class NiulaiSourcesCapability(SourcesCapability):
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
-                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
         try:
@@ -146,7 +195,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 return SourceObservation(
                     "failed",
                     problem=Problem("read_failed", "来源拒绝请求或服务不可用。"),
-                    next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                    next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
                     cutoff=cutoff,
                 )
             body = response.read()
@@ -164,15 +213,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 and isinstance(raw.get("error"), dict)
                 and raw["error"].get("code") == "no_data"
             ):
-                now = self._clock.now()
-                return SourceObservation(
-                    "pending",
-                    members=(),
-                    received_at=now,
-                    next_check_at=now + timedelta(seconds=POLL_SECONDS),
-                    cutoff=cutoff,
-                    replace=False,
-                )
+                return self._empty_observation(as_of_bj, historical, cutoff)
             if response.status != 200 or raw.get("ok") is not True:
                 raise ValueError
             data = raw["data"]
@@ -200,7 +241,7 @@ class NiulaiSourcesCapability(SourcesCapability):
             return SourceObservation(
                 "failed",
                 problem=Problem("invalid", "候选响应格式、身份或数量不符，等待重试。"),
-                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
         except OSError, http.client.HTTPException:
@@ -208,39 +249,31 @@ class NiulaiSourcesCapability(SourcesCapability):
             return SourceObservation(
                 "failed",
                 problem=Problem("read_failed", "来源网络读取失败，等待重试。"),
-                next_check_at=self._clock.now() + timedelta(seconds=POLL_SECONDS),
+                next_check_at=as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
             )
         finally:
             response.close()
-        now = self._clock.now()
         ordered = tuple(securities[key] for key in sorted(securities))
         if not ordered:
-            return SourceObservation(
-                "pending",
-                members=(),
-                received_at=now,
-                next_check_at=now + timedelta(seconds=POLL_SECONDS),
-                cutoff=cutoff,
-                replace=False,
-            )
+            return self._empty_observation(as_of_bj, historical, cutoff)
         if publishing:
             seen = {member.security: member.first_seen_at for member in observed}
             for security in ordered:
-                seen.setdefault(security, now)
+                seen.setdefault(security, as_of_bj)
             complete = len(set(seen.values())) >= 2
             return SourceObservation(
                 "complete" if complete else "pending",
                 members=ordered,
-                received_at=now,
-                next_check_at=None if complete else now + timedelta(seconds=POLL_SECONDS),
+                received_at=as_of_bj,
+                next_check_at=None if complete else as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=cutoff,
                 replace=False,
             )
         return SourceObservation(
             "complete",
             members=ordered,
-            received_at=now,
+            received_at=as_of_bj,
             cutoff=None,
             replace=True,
         )
@@ -248,7 +281,7 @@ class NiulaiSourcesCapability(SourcesCapability):
 
 class NiulaiPlugin(Plugin):
     """
-    Niulai 插件容器（框架 v2 / 选股来源能力 v1，对接 Niulai 选股接口）。
+    Niulai 插件容器（框架 v2 / 选股来源能力 v2，对接 Niulai 选股接口）。
 
     静态元数据由根目录 `pyproject.toml` 声明；构造阶段仅保存配置与上下文，
     不导入标准库网络模块或发起网络连接；`start()` 按需创建 `urllib.request.OpenerDirector`
