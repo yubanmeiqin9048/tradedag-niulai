@@ -57,7 +57,7 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
     assert ok, message
     assert "niulai" in message
     assert "框架 v2" in message
-    assert "sources:v1" in message
+    assert "sources:v2" in message
     assert "未调用 start()" in message
 
     bad_config = tmp_path / "bad.json"
@@ -87,7 +87,7 @@ def test_plugin_metadata_and_config_validation() -> None:
         loaded_plugin = descriptor.plugin_class
         assert manifest.plugin_id == "niulai"
         assert manifest.name == "Niulai 选股来源"
-        assert manifest.version == "1.2.0"
+        assert manifest.version == "2.0.0"
         assert manifest.framework_version == FRAMEWORK_VERSION == 2
         assert manifest.requires_python == ">=3.14"
         assert dict(manifest.capabilities) == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
