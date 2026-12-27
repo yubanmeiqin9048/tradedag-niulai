@@ -113,6 +113,21 @@ class NiulaiSourcesCapability(SourcesCapability):
         """
         return STRATEGIES
 
+    def read_historical(
+        self,
+        strategy_id: str,
+        trading_date: date,
+        as_of: datetime,
+        deadline: datetime,
+        *,
+        observed: tuple[ObservedMember, ...] = (),
+        stop: StopSignal | None = None,
+    ) -> SourceObservation:
+        """
+        同日回放也只在发布完成后读取合并名单，不进入实时分批窗口。
+        """
+        return self.read(strategy_id, trading_date, as_of, deadline, observed=observed, stop=stop, replay=True)
+
     def read(
         self,
         strategy_id: str,
@@ -122,6 +137,7 @@ class NiulaiSourcesCapability(SourcesCapability):
         *,
         observed: tuple[ObservedMember, ...] = (),
         stop: StopSignal | None = None,
+        replay: bool = False,
     ) -> SourceObservation:
         """
         向选股接口读取一次指定策略、交易日与业务评估时点的候选观测，并按发布规则判断完整性。
@@ -146,7 +162,8 @@ class NiulaiSourcesCapability(SourcesCapability):
         window_start = datetime.combine(trading_date, _BATCH_START, _BEIJING)
         window_end = datetime.combine(trading_date, _RELEASE_TIMES["auction_alpha"], _BEIJING)
         publishing = (
-            trading_date == wall_today
+            not replay
+            and trading_date == wall_today
             and strategy_id in BATCHED_STRATEGIES
             and wall_now_bj < window_end
             and as_of_bj < window_end

@@ -625,6 +625,10 @@ def test_auction_alpha_intrawindow_lagging_replay_gates_to_0930_while_live_as_of
         assert calls == []
 
         live_first_as_of = clock.now() - timedelta(seconds=1)
+        for checkpoint in (live_first_as_of, clock.now()):
+            replay = cap.read_historical("auction_alpha", trading_day, checkpoint, clock.now() + timedelta(minutes=5))
+            assert replay == SourceObservation("pending", next_check_at=release_at)
+        assert calls == []
         batch1 = cap.read("auction_alpha", trading_day, live_first_as_of, clock.now() + timedelta(minutes=5))
         assert batch1.status == "pending"
         assert batch1.members == (STOCK,)
