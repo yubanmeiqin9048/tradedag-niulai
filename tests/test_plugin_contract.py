@@ -5,9 +5,8 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-import app.plugin_api
 import pytest
-from app.plugin_api import (
+from tradedag_sdk import (
     FRAMEWORK_VERSION,
     PluginConfigError,
     PluginContext,
@@ -16,21 +15,19 @@ from app.plugin_api import (
     load_plugin_descriptor,
     normalize_config,
 )
-from app.plugin_api.loading import cleanup_plugin_modules
-from app.plugin_api.sources import (
+from tradedag_sdk.loading import cleanup_plugin_modules
+from tradedag_sdk.sources import (
     SOURCES_API_VERSION,
     SOURCES_CAPABILITY_ID,
     SourcesCapability,
 )
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
-HOST_ROOT = Path(app.plugin_api.__file__).resolve().parents[2]
 
 
 def test_import_has_no_side_effects_and_defers_network_modules() -> None:
     code = (
         "import json, sys\n"
-        f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
         f"sys.path.insert(0, {str(PLUGIN_DIR)!r})\n"
         "import tradedag_niulai\n"
         "loaded = [name for name in ('httpx2', 'httpcore', 'ssl', 'urllib.request', 'http.client') "
@@ -56,7 +53,7 @@ def test_check_plugin_passes_offline_and_redacts_invalid_secret(tmp_path: Path) 
     )
     assert ok, message
     assert "niulai" in message
-    assert "框架 v2" in message
+    assert "框架 v3" in message
     assert "sources:v2" in message
     assert "未调用 start()" in message
 
@@ -88,7 +85,7 @@ def test_plugin_metadata_and_config_validation() -> None:
         assert manifest.plugin_id == "niulai"
         assert manifest.name == "Niulai 选股来源"
         assert manifest.version == "2.0.0"
-        assert manifest.framework_version == FRAMEWORK_VERSION == 2
+        assert manifest.framework_version == FRAMEWORK_VERSION == 3
         assert manifest.requires_python == ">=3.14"
         assert dict(manifest.capabilities) == {SOURCES_CAPABILITY_ID: SOURCES_API_VERSION}
         assert manifest.dependencies == ()
@@ -127,10 +124,9 @@ def test_plugin_metadata_and_config_validation() -> None:
 def test_two_step_lifecycle_defers_network_modules_until_start_and_never_loads_httpx2() -> None:
     code = (
         "import json, sys\n"
-        f"sys.path.insert(0, {str(HOST_ROOT)!r})\n"
         f"sys.path.insert(0, {str(PLUGIN_DIR)!r})\n"
-        "from app.plugin_api import PluginContext, SystemClock\n"
-        "from app.plugin_api.sources import SOURCES_CAPABILITY_ID, SourcesCapability\n"
+        "from tradedag_sdk import PluginContext, SystemClock\n"
+        "from tradedag_sdk.sources import SOURCES_CAPABILITY_ID, SourcesCapability\n"
         "from tradedag_niulai import Plugin\n"
         "plugin = Plugin({'token': 'tok'}, "
         "PluginContext(clock=SystemClock()))\n"
@@ -193,10 +189,11 @@ def test_close_closes_injected_opener_idempotently() -> None:
     assert plugin.capability(SOURCES_CAPABILITY_ID) is None
 
 
-def test_source_modules_only_import_host_types_from_plugin_api_and_never_import_httpx2() -> None:
+def test_source_modules_only_import_tradedag_sdk_and_never_import_host_or_httpx2() -> None:
     forbidden_roots = (
         "app",
         "contracts",
+        "diagnostics",
         "execution_rules",
         "factors",
         "management",
@@ -204,6 +201,7 @@ def test_source_modules_only_import_host_types_from_plugin_api_and_never_import_
         "portfolio",
         "scheduler",
         "storage",
+        "tradedag",
     )
     deferred_top_level = ("urllib.request", "http.client", "ssl")
     host_violations: list[str] = []
@@ -220,7 +218,7 @@ def test_source_modules_only_import_host_types_from_plugin_api_and_never_import_
             for mod in modules:
                 if mod in ("httpx2", "httpx") or mod.startswith(("httpx2.", "httpx.")):
                     httpx_imports.append(f"{path.name} -> {mod}")
-                if mod == "app.plugin_api" or mod.startswith("app.plugin_api."):
+                if mod == "tradedag_sdk" or mod.startswith("tradedag_sdk."):
                     continue
                 if mod.split(".")[0] in forbidden_roots:
                     host_violations.append(f"{path.name} -> {mod}")

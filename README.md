@@ -5,25 +5,25 @@
 兼容版本：
 
 - Python：`>=3.14`
-- TradeDAG 通用插件框架：`v2`（`framework_version = 2`）
-- 选股来源能力接口：`app.plugin_api.sources` `v2`（`sources = 2`）
+- TradeDAG 通用插件框架：`v3`（`framework_version = 3`）
+- 选股来源能力接口：`tradedag_sdk.sources` `v2`（`sources = 2`）
 
 插件仅依赖 Python 标准库（`dependencies = []`），无需额外安装第三方依赖。
 
 ## 安装与检查
 
-可在 TradeDAG 工作台的 **设置 → 插件管理 → 安装插件** 中通过 Git 仓库、ZIP 或本地目录安装，或在工作台虚拟环境中直接执行标准 Python 包安装（开发调试使用 `-e` 可编辑链接）：
+可在 TradeDAG 工作台的 **设置 → 插件管理 → 安装插件** 中通过 Git 仓库、ZIP 或本地目录安装，或在已安装 `tradedag-sdk` 的 Python 环境中直接执行标准包安装与离线契约检查（开发调试使用 `-e` 可编辑链接）：
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e plugins\niulai
-.\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
-.\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai --config C:\本机配置\niulai.json
+python -m pip install -e .
+python -m tradedag_sdk check .
+python -m tradedag_sdk check . --config C:\本机配置\niulai.json
 ```
 
 ```bash
-./.venv/bin/python -m pip install -e plugins/niulai
-./.venv/bin/python -m app.plugin_api check plugins/niulai
-./.venv/bin/python -m app.plugin_api check plugins/niulai --config /path/to/niulai.json
+python -m pip install -e .
+python -m tradedag_sdk check .
+python -m tradedag_sdk check . --config /path/to/niulai.json
 ```
 
 ## 配置与热重载
@@ -32,7 +32,7 @@
 
 - **访问凭据（`token`）**：必填，无默认值，类型为 `secret`。不得为空、包含首尾空白或控制字符。
 
-配置保存、能力选用或插件版本更新由框架 v2 工作台通过热重载应用，无需手动重启工作台。正在进行的旧轮次继续使用旧实例与原配置，新发起的读取与轮次使用新实例与新配置；旧实例在排空结束后通过 `close()` 释放资源。凭据校验失败时，仅返回脱敏提示，不回显凭据内容。
+配置保存、能力选用或插件版本更新由框架 v3 工作台通过热重载应用，无需手动重启工作台。正在进行的旧轮次继续使用旧实例与原配置，新发起的读取与轮次使用新实例与新配置；旧实例在排空结束后通过 `close()` 释放资源。凭据校验失败时，仅返回脱敏提示，不回显凭据内容。
 
 `secret` 凭据遵循以下生命周期规则：
 
@@ -56,28 +56,24 @@
 
 ## 开发检查
 
-先初始化工作台开发环境。将插件放入 `<工作台>/plugins/niulai/` 后，在插件目录用工作台虚拟环境运行：
+在插件仓库根目录创建并初始化独立 Python 3.14 虚拟环境，安装开发依赖（含 `tradedag-sdk`）后运行全部检查：
 
 ```powershell
-..\..\.venv\Scripts\python.exe -m pytest -q
-..\..\.venv\Scripts\ruff.exe check .
-..\..\.venv\Scripts\ruff.exe format --check .
-..\..\.venv\Scripts\ty.exe check --python ..\..\.venv\Scripts\python.exe
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\ruff.exe check .
+.\.venv\Scripts\ruff.exe format --check .
+.\.venv\Scripts\ty.exe check --python .\.venv\Scripts\python.exe
+.\.venv\Scripts\python.exe -m tradedag_sdk check .
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
 ```bash
-../../.venv/bin/python -m pytest -q
-../../.venv/bin/ruff check .
-../../.venv/bin/ruff format --check .
-../../.venv/bin/ty check --python ../../.venv/bin/python
-```
-
-在工作台根目录运行离线契约检查：
-
-```powershell
-.\.venv\Scripts\python.exe -m app.plugin_api check plugins\niulai
-```
-
-```bash
-./.venv/bin/python -m app.plugin_api check plugins/niulai
+python3.14 -m venv .venv
+./.venv/bin/python -m pip install -e ".[dev]"
+./.venv/bin/ruff check .
+./.venv/bin/ruff format --check .
+./.venv/bin/ty check --python ./.venv/bin/python
+./.venv/bin/python -m tradedag_sdk check .
+./.venv/bin/python -m pytest -q
 ```

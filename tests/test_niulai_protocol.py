@@ -11,8 +11,8 @@ from threading import Event
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from app.plugin_api import ConfigValue, PluginContext, Rejected, Security
-from app.plugin_api.sources import (
+from tradedag_sdk import ConfigValue, PluginContext, Rejected, Security
+from tradedag_sdk.sources import (
     SOURCES_CAPABILITY_ID,
     ObservedMember,
     SourceObservation,
