@@ -535,6 +535,125 @@ def test_auction_alpha_historical_closed_day_gates_until_0930_and_completes_in_o
         plugin.close()
 
 
+def test_auction_alpha_same_day_replay_after_0930_gates_without_http_leak_and_completes_at_0930() -> None:
+    trading_day = START.date()
+    wall_now = datetime.combine(trading_day, time(14, 0), BJ)
+    release_at = datetime.combine(trading_day, time(9, 30), BJ)
+    clock = FakeClock(wall_now)
+    calls: list[datetime] = []
+    responses = [
+        FakeResponse(200, json_body=make_payload(["000001", "000002"], strategy="auction_alpha")),
+        FakeResponse(200, json_body=make_payload((), strategy="auction_alpha")),
+    ]
+
+    def send(_request: urllib.request.Request, _timeout: float) -> FakeResponse:
+        calls.append(clock.now())
+        return responses.pop(0)
+
+    plugin, cap = open_capability(clock, send)
+    try:
+        deadline = wall_now + timedelta(seconds=5)
+        for checkpoint in (time(9, 26, 59), time(9, 27, 0), time(9, 28, 0), time(9, 29, 59)):
+            as_of = datetime.combine(trading_day, checkpoint, BJ)
+            pending = cap.read("auction_alpha", trading_day, as_of, deadline)
+            assert pending == SourceObservation(
+                "pending",
+                members=(),
+                received_at=None,
+                next_check_at=release_at,
+                cutoff=None,
+                problem=None,
+                replace=False,
+            )
+        assert calls == []
+
+        complete = cap.read("auction_alpha", trading_day, release_at, deadline)
+        assert complete == SourceObservation(
+            "complete",
+            members=(STOCK, Security("SZ", "000002")),
+            received_at=release_at,
+            next_check_at=None,
+            cutoff=None,
+            problem=None,
+            replace=True,
+        )
+        assert len(calls) == 1
+
+        empty_today = cap.read("auction_alpha", trading_day, release_at, deadline)
+        assert empty_today == SourceObservation(
+            "pending",
+            members=(),
+            received_at=release_at,
+            next_check_at=release_at + timedelta(seconds=10),
+            cutoff=None,
+            problem=None,
+            replace=False,
+        )
+        assert len(calls) == 2
+    finally:
+        plugin.close()
+
+
+def test_auction_alpha_intrawindow_lagging_replay_gates_to_0930_while_live_as_of_batches() -> None:
+    trading_day = START.date()
+    release_at = datetime.combine(trading_day, time(9, 30), BJ)
+    clock = FakeClock(datetime.combine(trading_day, time(9, 29), BJ))
+    calls: list[tuple[datetime, float]] = []
+    responses = [
+        FakeResponse(200, json_body=make_payload(["000001"], strategy="auction_alpha")),
+        FakeResponse(200, json_body=make_payload(["000001", "000002"], strategy="auction_alpha")),
+    ]
+
+    def send(_request: urllib.request.Request, timeout: float) -> FakeResponse:
+        calls.append((clock.now(), timeout))
+        return responses.pop(0)
+
+    plugin, cap = open_capability(clock, send)
+    try:
+        for lagging_checkpoint in (time(9, 27, 0), time(9, 28, 0), time(9, 28, 54)):
+            lagging_as_of = datetime.combine(trading_day, lagging_checkpoint, BJ)
+            gated = cap.read("auction_alpha", trading_day, lagging_as_of, clock.now() + timedelta(minutes=5))
+            assert gated == SourceObservation(
+                "pending",
+                members=(),
+                received_at=None,
+                next_check_at=release_at,
+                cutoff=None,
+                problem=None,
+                replace=False,
+            )
+        assert calls == []
+
+        live_first_as_of = clock.now() - timedelta(seconds=1)
+        batch1 = cap.read("auction_alpha", trading_day, live_first_as_of, clock.now() + timedelta(minutes=5))
+        assert batch1.status == "pending"
+        assert batch1.members == (STOCK,)
+        assert batch1.received_at == live_first_as_of
+        assert batch1.next_check_at == live_first_as_of + timedelta(seconds=10)
+        assert batch1.cutoff == release_at
+        assert batch1.replace is False
+
+        clock.at = datetime.combine(trading_day, time(9, 29, 58), BJ)
+        observed = (ObservedMember(STOCK, live_first_as_of),)
+        batch2 = cap.read(
+            "auction_alpha",
+            trading_day,
+            clock.now(),
+            clock.now() + timedelta(minutes=5),
+            observed=observed,
+        )
+        assert batch2.status == "complete"
+        assert batch2.members == (STOCK, Security("SZ", "000002"))
+        assert batch2.received_at == clock.now()
+        assert batch2.next_check_at is None
+        assert batch2.cutoff == release_at
+        assert batch2.replace is False
+        assert len(calls) == 2
+        assert calls[1][1] == pytest.approx(2.0)
+    finally:
+        plugin.close()
+
+
 @pytest.mark.parametrize(
     "strategy_id,release_time",
     [
@@ -844,9 +963,15 @@ def test_historical_as_of_decouples_http_timeout_from_wall_clock_deadline() -> N
         assert expired.next_check_at == as_of + timedelta(seconds=10)
         assert len(timeouts) == 2
 
-        replay_as_of = datetime(2026, 11, 20, 9, 28, tzinfo=BJ)
-        replay_obs = cap.read("auction_alpha", wall_now.date(), replay_as_of, wall_now + timedelta(seconds=3))
-        assert replay_obs.status == "pending"
+        replay_before = datetime(2026, 11, 20, 9, 28, tzinfo=BJ)
+        replay_gated = cap.read("auction_alpha", wall_now.date(), replay_before, wall_now + timedelta(seconds=3))
+        assert replay_gated.status == "pending"
+        assert replay_gated.next_check_at == datetime(2026, 11, 20, 9, 30, tzinfo=BJ)
+        assert len(timeouts) == 2
+
+        replay_ready = datetime(2026, 11, 20, 9, 30, tzinfo=BJ)
+        replay_obs = cap.read("auction_alpha", wall_now.date(), replay_ready, wall_now + timedelta(seconds=3))
+        assert replay_obs.status == "complete"
         assert timeouts[2] == pytest.approx(3.0)
     finally:
         plugin.close()
