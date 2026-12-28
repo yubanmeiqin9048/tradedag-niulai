@@ -24,6 +24,7 @@ from tradedag_sdk import (
 from tradedag_sdk.sources import (
     ObservedMember,
     SourceObservation,
+    SourceReadMode,
     SourcesCapability,
     SourceStrategy,
     StopSignal,
@@ -59,6 +60,7 @@ _LIVE_SKEW = timedelta(seconds=READ_SECONDS)
 @dataclass(frozen=True)
 class _ReadContext:
     as_of_bj: datetime
+    release_at: datetime
     publishing: bool
     historical: bool
     cutoff: datetime | None
@@ -83,6 +85,7 @@ def _empty_observation(context: _ReadContext) -> SourceObservation:
             "complete",
             members=(),
             received_at=context.as_of_bj,
+            available_at=context.release_at,
             cutoff=None,
             replace=True,
         )
@@ -98,7 +101,7 @@ def _empty_observation(context: _ReadContext) -> SourceObservation:
 
 class NiulaiSourcesCapability(SourcesCapability):
     """
-    Niulai 选股来源能力实现（`tradedag_sdk.sources` v2），无状态执行单次候选观测读取。
+    Niulai 选股来源能力实现（`tradedag_sdk.sources` v3），无状态执行单次候选观测读取。
     """
 
     def __init__(self, clock: Clock, *, endpoint: str, token: str, opener: Any) -> None:
@@ -113,21 +116,6 @@ class NiulaiSourcesCapability(SourcesCapability):
         """
         return STRATEGIES
 
-    def read_historical(
-        self,
-        strategy_id: str,
-        trading_date: date,
-        as_of: datetime,
-        deadline: datetime,
-        *,
-        observed: tuple[ObservedMember, ...] = (),
-        stop: StopSignal | None = None,
-    ) -> SourceObservation:
-        """
-        同日回放也只在发布完成后读取合并名单，不进入实时分批窗口。
-        """
-        return self.read(strategy_id, trading_date, as_of, deadline, observed=observed, stop=stop, replay=True)
-
     def read(
         self,
         strategy_id: str,
@@ -136,8 +124,8 @@ class NiulaiSourcesCapability(SourcesCapability):
         deadline: datetime,
         *,
         observed: tuple[ObservedMember, ...] = (),
+        mode: SourceReadMode = "live",
         stop: StopSignal | None = None,
-        replay: bool = False,
     ) -> SourceObservation:
         """
         向选股接口读取一次指定策略、交易日与业务评估时点的候选观测，并按发布规则判断完整性。
@@ -146,8 +134,9 @@ class NiulaiSourcesCapability(SourcesCapability):
         :param as_of: 带时区的业务评估时点（接受任意时区并统一换算为北京时间）；用于策略发布时刻门控、分批窗口截止与下次检查时刻计算，与真实墙钟超时 `deadline` 解耦。
         :param deadline: 本次网络读取允许的最晚真实墙钟时刻（达到或超过即按超时返回 `failed`；实时分批窗口内同时受当日 `09:30` 截止约束）。
         :param observed: 先前已累计观测成员，仅在 `auction_alpha` 真实当日 `09:27–09:30` 实时分批窗口内用于按首次观测时刻统计是否已满两批新证券。
+        :param mode: 读取模式；`"live"` 为实时/试运行，`"replay"` 为历史回测或同日回放（不进入实时分批窗口）。
         :param stop: 置位时跳过网络请求并立即返回 `failed` 观测。
-        :return: 未达策略当日发布窗口（含历史日期或同日历史回放中 `auction_alpha` 未满 `09:30`）时返回不联网的 `pending`；到达发布时刻后，若上游返回 `200` 空列表或 `404`（`no_data`），在 `trading_date` 严格早于当前真实北京自然日时确认为合法空名单 `complete`，在真实当日仍返回 `pending` 等待后续轮询；停止、超时、网络异常或响应不合规均返回脱敏后的 `failed`。
+        :return: 未达策略当日发布窗口（含历史日期或 `mode="replay"` 下 `auction_alpha` 未满 `09:30`）时返回不联网的 `pending`；到达发布时刻后，在 `trading_date` 严格早于当前真实北京自然日时，`200` 空列表确认为合法空名单 `complete`（`available_at` 为当日发布时刻），`404`（`no_data`）返回 `failed` 表明上游缺少该历史交易日数据；真实当日遇到 `404`（`no_data`）或 `200` 空列表仍返回 `pending` 等待后续轮询；实时分批完成时 `available_at` 为实际完成时刻，其余完整发布为策略当日发布时刻；停止、超时、网络异常或响应不合规均返回脱敏后的 `failed`。
         :raises Rejected: `strategy_id` 不在内置目录或访问凭据为空时抛出。
         """
         if strategy_id not in _STRATEGY_IDS:
@@ -158,6 +147,7 @@ class NiulaiSourcesCapability(SourcesCapability):
         wall_today = wall_now_bj.date()
         as_of_bj = as_of.astimezone(_BEIJING)
         historical = trading_date < wall_today
+        replay = mode == "replay"
         release_at = datetime.combine(trading_date, _RELEASE_TIMES[strategy_id], _BEIJING)
         window_start = datetime.combine(trading_date, _BATCH_START, _BEIJING)
         window_end = datetime.combine(trading_date, _RELEASE_TIMES["auction_alpha"], _BEIJING)
@@ -171,6 +161,7 @@ class NiulaiSourcesCapability(SourcesCapability):
         )
         context = _ReadContext(
             as_of_bj=as_of_bj,
+            release_at=release_at,
             publishing=publishing,
             historical=historical,
             cutoff=window_end if publishing else None,
@@ -230,6 +221,8 @@ class NiulaiSourcesCapability(SourcesCapability):
                 and isinstance(raw.get("error"), dict)
                 and raw["error"].get("code") == "no_data"
             ):
+                if context.historical:
+                    return _failed_observation(context, "read_failed", "上游缺少该历史交易日的选股数据。")
                 return _empty_observation(context)
             if response.status != 200 or raw.get("ok") is not True:
                 raise ValueError
@@ -273,6 +266,7 @@ class NiulaiSourcesCapability(SourcesCapability):
                 "complete" if complete else "pending",
                 members=ordered,
                 received_at=context.as_of_bj,
+                available_at=context.as_of_bj if complete else None,
                 next_check_at=None if complete else context.as_of_bj + timedelta(seconds=POLL_SECONDS),
                 cutoff=context.cutoff,
                 replace=False,
@@ -281,6 +275,7 @@ class NiulaiSourcesCapability(SourcesCapability):
             "complete",
             members=ordered,
             received_at=context.as_of_bj,
+            available_at=context.release_at,
             cutoff=None,
             replace=True,
         )
@@ -288,7 +283,7 @@ class NiulaiSourcesCapability(SourcesCapability):
 
 class NiulaiPlugin(Plugin):
     """
-    Niulai 插件容器（框架 v3 / 选股来源能力 v2，对接 Niulai 选股接口）。
+    Niulai 插件容器（框架 v3 / 选股来源能力 v3，对接 Niulai 选股接口）。
 
     静态元数据由根目录 `pyproject.toml` 声明；构造阶段仅保存配置与上下文，
     不导入标准库网络模块或发起网络连接；`start()` 按需创建 `urllib.request.OpenerDirector`

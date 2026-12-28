@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tradedag-niulai"
-version = "2.0.0"
+version = "3.0.0"
 description = "TradeDAG Niulai 选股来源插件"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -30,7 +30,7 @@ name = "Niulai 选股来源"
 framework_version = 3
 
 [tool.tradedag.capabilities]
-sources = 2
+sources = 3
 
 [tool.setuptools]
 packages = ["tradedag_niulai"]

@@ -259,6 +259,7 @@ def test_auction_alpha_advances_batched_observation_for_mixed_stock_and_etf_cand
         assert batch2.cutoff == END
         assert batch2.next_check_at is None
         assert batch2.replace is False
+        assert batch2.available_at == START + timedelta(seconds=20)
     finally:
         plugin.close()
 
@@ -302,6 +303,7 @@ def test_404_no_data_and_empty_200_return_pending_until_non_empty() -> None:
         assert complete.received_at == END + timedelta(seconds=20)
         assert complete.cutoff is None
         assert complete.replace is True
+        assert complete.available_at == datetime.combine(START.date(), time(9, 25), BJ)
     finally:
         plugin.close()
 
@@ -365,6 +367,7 @@ def test_auction_alpha_batched_window_0927_to_0930_requires_two_distinct_observa
         assert batch2.cutoff == END
         assert batch2.next_check_at is None
         assert batch2.replace is False
+        assert batch2.available_at == START + timedelta(seconds=30)
 
         clock.at = END
         after_empty = cap.read(strategy_id, START.date(), clock.now(), day_end, observed=observed)
@@ -485,6 +488,7 @@ def test_single_shot_strategies_gate_before_release_time_without_network(
         assert at_release.received_at == release_at
         assert at_release.cutoff is None
         assert at_release.replace is True
+        assert at_release.available_at == release_at
         assert calls == [trading_day]
     finally:
         plugin.close()
@@ -572,6 +576,7 @@ def test_auction_alpha_same_day_replay_after_0930_gates_without_http_leak_and_co
             "complete",
             members=(STOCK, Security("SZ", "000002")),
             received_at=release_at,
+            available_at=release_at,
             next_check_at=None,
             cutoff=None,
             problem=None,
@@ -626,7 +631,9 @@ def test_auction_alpha_intrawindow_lagging_replay_gates_to_0930_while_live_as_of
 
         live_first_as_of = clock.now() - timedelta(seconds=1)
         for checkpoint in (live_first_as_of, clock.now()):
-            replay = cap.read_historical("auction_alpha", trading_day, checkpoint, clock.now() + timedelta(minutes=5))
+            replay = cap.read(
+                "auction_alpha", trading_day, checkpoint, clock.now() + timedelta(minutes=5), mode="replay"
+            )
             assert replay == SourceObservation("pending", next_check_at=release_at)
         assert calls == []
         batch1 = cap.read("auction_alpha", trading_day, live_first_as_of, clock.now() + timedelta(minutes=5))
@@ -649,6 +656,7 @@ def test_auction_alpha_intrawindow_lagging_replay_gates_to_0930_while_live_as_of
         assert batch2.status == "complete"
         assert batch2.members == (STOCK, Security("SZ", "000002"))
         assert batch2.received_at == clock.now()
+        assert batch2.available_at == clock.now()
         assert batch2.next_check_at is None
         assert batch2.cutoff == release_at
         assert batch2.replace is False
@@ -669,7 +677,7 @@ def test_auction_alpha_intrawindow_lagging_replay_gates_to_0930_while_live_as_of
     ],
 )
 @pytest.mark.parametrize("kind", ["empty_200", "404_no_data"])
-def test_historical_closed_day_empty_200_and_404_no_data_confirm_empty_complete(
+def test_historical_closed_day_empty_200_confirms_empty_and_404_no_data_fails(
     strategy_id: str,
     release_time: time,
     kind: str,
@@ -696,15 +704,22 @@ def test_historical_closed_day_empty_200_and_404_no_data_confirm_empty_complete(
     plugin, cap = open_capability(clock, send)
     try:
         obs = cap.read(strategy_id, trading_day, as_of, wall_now + timedelta(seconds=5))
-        assert obs == SourceObservation(
-            "complete",
-            members=(),
-            received_at=as_of,
-            next_check_at=None,
-            cutoff=None,
-            problem=None,
-            replace=True,
-        )
+        if kind == "empty_200":
+            assert obs == SourceObservation(
+                "complete",
+                members=(),
+                received_at=as_of,
+                available_at=as_of,
+                next_check_at=None,
+                cutoff=None,
+                problem=None,
+                replace=True,
+            )
+        else:
+            assert obs.status == "failed"
+            assert obs.members == ()
+            assert obs.problem is not None and obs.problem.code == "read_failed"
+            assert obs.next_check_at == as_of + timedelta(seconds=10)
     finally:
         plugin.close()
 

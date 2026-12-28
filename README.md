@@ -1,4 +1,4 @@
-# tradedag-niulai（2.0.0 选股来源插件）
+# tradedag-niulai（3.0.0 选股来源插件）
 
 `niulai` 是 [TradeDAG](https://github.com/yubanmeiqin9048/TradeDAG) 的独立选股来源标准 Python 插件包（`tradedag-niulai`）。它通过根目录 `pyproject.toml`（`[project]`、`[project.entry-points."tradedag.plugins"]` 与 `[tool.tradedag]`）静态声明身份与能力，提供策略目录并在每次读取时返回一次 Niulai 候选观测结果。
 
@@ -6,7 +6,7 @@
 
 - Python：`>=3.14`
 - TradeDAG 通用插件框架：`v3`（`framework_version = 3`）
-- 选股来源能力接口：`tradedag_sdk.sources` `v2`（`sources = 2`）
+- 选股来源能力接口：`tradedag_sdk.sources` `v3`（`sources = 3`）
 
 插件仅依赖 Python 标准库（`dependencies = []`），无需额外安装第三方依赖。
 
@@ -47,12 +47,12 @@ python -m tradedag_sdk check . --config /path/to/niulai.json
   - `auction_long`、`morning_star` 在 `trading_date` 当日 `09:25` 前返回 `pending`（`next_check_at` 指向当日 `09:25`），不发起网络请求；
   - `half_past_ten` 在当日 `10:30` 前返回 `pending`（`next_check_at` 指向当日 `10:30`），不发起网络请求；
   - `gold_230` 在当日 `14:30` 前返回 `pending`（`next_check_at` 指向当日 `14:30`），不发起网络请求；
-  - `auction_alpha` 在真实当日 `09:27–09:30` 实时窗口内按分批发布处理（`09:27` 前返回 `pending` 且 `cutoff` 为 `09:30`；窗口内至少在两个不同的观测时刻发现新证券才返回 `complete`，重复读取或仅改名不增加批数；自 `09:30` 起读取到非空名单即按完整发布处理）；在已收盘历史交易日或宿主通过 `read_historical` 显式发起的同日回放中，因上游仅返回已合并名单，`as_of < 09:30` 返回 `pending`（`next_check_at` 指向当日 `09:30`，不发起网络请求），`as_of >= 09:30` 读取到非空名单即单次返回 `complete`。
-- 空名单确认规则区分已收盘历史交易日与真实当日：当 `trading_date` 严格早于当前北京自然日且 `as_of` 已到达策略当日发布完成时刻时，接口返回 `200` 空列表或 `404`（`no_data`）均确认为合法空名单 `complete`（`members = ()`）；真实当日遇到 `404`（`no_data`）或 `200` 空列表时继续返回 `pending` 等待下次轮询，避免在策略发布前过早锁定空快照。
+  - `auction_alpha` 在真实当日 `09:27–09:30` 实时窗口内按分批发布处理（`09:27` 前返回 `pending` 且 `cutoff` 为 `09:30`；窗口内至少在两个不同的观测时刻发现新证券才返回 `complete`，此时 `available_at` 为实际完成时刻，重复读取或仅改名不增加批数；自 `09:30` 起读取到非空名单即按完整发布处理且 `available_at` 为当日 `09:30`）；在已收盘历史交易日或宿主以 `mode="replay"` 发起的同日回放中，因上游仅返回已合并名单，`as_of < 09:30` 返回 `pending`（`next_check_at` 指向当日 `09:30`，不发起网络请求），`as_of >= 09:30` 读取到非空名单即单次返回 `complete`（`available_at` 为当日 `09:30`）。
+- 空名单与历史缺失规则：所有完整观测（`complete`）均通过 `available_at` 显式声明当日可见起始时刻，供工作台统一归档并还原 `as_of` 门控。当 `trading_date` 严格早于当前北京自然日且 `as_of` 已到达策略当日发布完成时刻时，接口返回 `200` 空列表确认为合法空名单 `complete`（`members = ()`），而返回 `404`（`no_data`）表明上游缺少该历史交易日数据（例如超出上游保留窗口），明确返回 `failed` 而不伪装空名单；真实当日遇到 `404`（`no_data`）或 `200` 空列表时继续返回 `pending` 等待下次轮询，避免在策略发布前过早锁定空快照。
 - 候选通过 `SourceObservation.members` 中的 `Security.name` 携带证券名称，需使用支持该字段的工作台。同一响应内按市场和代码去重，保留去除首尾空白后的最后一个非空名称；名称均为空白时返回 `None`。
 - 响应仅接受标的范围内的沪深普通 A 股与场内 ETF 二级市场交易代码（通过工作台公开接口校验，拒绝沪市末位非 `0` 的一级市场申赎/认购代码及其他范围外品种）并核对 `trading_date`，支持 `gzip` 压缩；网络错误、HTTP 异常或格式不符均返回脱敏后的 `failed` 观测，不会在错误或日志中输出 token。
 - 读取前检查协作停止信号 `stop.is_set()`，已停止时直接返回脱敏后的 `failed` 观测且不发起网络请求。
-- 工作台共享正在进行的读取，合并观测批次、去重并保存快照；选股快照按插件版本与配置区分，避免新版本沿用旧版发布判断。插件不访问数据库。
+- 工作台统一管理在途读取、观测合并与已确认响应归档；插件保持无状态且不访问本地存储或数据库。
 
 ## 开发检查
 
